@@ -506,11 +506,7 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     }
 
     auto gsp = service_manager->GetService<Service::GSP::GSP_GPU>("gsp::Gpu");
-    if (gpu) {
-        gpu->RegisterTimingEvents(false);
-    } else {
-        gpu = std::make_unique<VideoCore::GPU>(*this, emu_window, secondary_window);
-    }
+    gpu = std::make_unique<VideoCore::GPU>(*this, emu_window, secondary_window);
     gpu->SetInterruptHandler(
         [gsp](Service::GSP::InterruptId interrupt_id) { gsp->SignalInterrupt(interrupt_id); });
 
@@ -636,11 +632,7 @@ void System::Shutdown(bool is_deserializing) {
     is_powered_on = false;
     mhxx_fps_fixes.Reset();
 
-    if (is_deserializing && gpu) {
-        gpu->PrepareForLoadState();
-    } else {
-        gpu.reset();
-    }
+    gpu.reset();
 
     if (!is_deserializing) {
         GDBStub::Shutdown();
@@ -777,7 +769,6 @@ void System::ApplySettings() {
 
 template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
-    bool gpu_preserved = false;
     if (Archive::is_loading::value) {
         std::scoped_lock lock{perf_stats_mutex};
         is_deserializing_state.store(true, std::memory_order_release);
@@ -796,10 +787,8 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     ar& num_cores;
 
     if (Archive::is_loading::value) {
-        gpu_preserved = (gpu != nullptr);
-
         // When loading, we want to make sure any lingering state gets cleared out before we begin.
-        // Shutdown, but persist GPU/shader caches, RAM buffers, and audio sink between loads...
+        // Shutdown, but persist custom textures, RAM buffers, and audio sink between loads...
         Shutdown(true);
 
         // Re-initialize everything like it was before
@@ -809,11 +798,9 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             *m_emu_window, m_secondary_window, *memory_mode.first, *n3ds_hw_caps.first, num_cores);
     }
 
-    // Flush on save; on load, Shutdown(true) already prepared a preserved GPU.
-    if (Archive::is_saving::value || !gpu_preserved) {
-        const bool should_flush = !Archive::is_loading::value;
-        gpu->ClearAll(should_flush);
-    }
+    // Flush on save, don't flush on load
+    const bool should_flush = !Archive::is_loading::value;
+    gpu->ClearAll(should_flush);
     ar&* timing.get();
     for (u32 i = 0; i < num_cores; i++) {
         ar&* cpu_cores[i].get();
@@ -853,10 +840,8 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             custom_tex_manager->FindCustomTextures();
         }
 
-        if (!gpu_preserved) {
-            std::atomic_bool stop_loading{false};
-            gpu->Renderer().Rasterizer()->LoadDiskResources(stop_loading, {});
-        }
+        std::atomic_bool stop_loading{false};
+        gpu->Renderer().Rasterizer()->LoadDiskResources(stop_loading, {});
 
         gpu->Sync();
 

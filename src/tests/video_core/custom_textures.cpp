@@ -44,9 +44,9 @@ public:
 
 } // namespace
 
-TEST_CASE("Settings[AsyncPresentationDefaultFalse]", "[common]") {
-    REQUIRE_FALSE(Settings::values.async_presentation.GetDefault());
-    REQUIRE_FALSE(Settings::values.async_presentation.GetValue());
+TEST_CASE("Settings[AsyncPresentationDefaultTrue]", "[common]") {
+    REQUIRE(Settings::values.async_presentation.GetDefault());
+    REQUIRE(Settings::values.async_presentation.GetValue());
 }
 
 TEST_CASE("CustomTextures[ConcurrentSharedMaterialLoad]", "[video_core]") {

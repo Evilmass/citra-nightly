@@ -52,12 +52,19 @@ struct WinTimerResolutionGuard {
     }
 };
 
+void EnsureFallbackTimerResolution() {
+    static const WinTimerResolutionGuard timer_resolution_guard{};
+}
+
 struct WinWaitableTimer {
     HANDLE handle = nullptr;
+    bool high_resolution = false;
     WinWaitableTimer() {
         handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                         TIMER_ALL_ACCESS);
-        if (!handle) {
+        if (handle) {
+            high_resolution = true;
+        } else {
             handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
         }
     }
@@ -69,8 +76,10 @@ struct WinWaitableTimer {
 };
 
 void SleepUntilPrecise(PerfStats::Clock::time_point target) {
-    static const WinTimerResolutionGuard timer_resolution_guard{};
     thread_local WinWaitableTimer timer{};
+    if (!timer.high_resolution) {
+        EnsureFallbackTimerResolution();
+    }
 
     for (;;) {
         const auto now = PerfStats::Clock::now();
@@ -86,6 +95,7 @@ void SleepUntilPrecise(PerfStats::Clock::time_point target) {
         LARGE_INTEGER due{};
         due.QuadPart = -static_cast<LONGLONG>((left_ns - 100'000) / 100);
         if (!timer.handle || !SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+            EnsureFallbackTimerResolution();
             Sleep(1);
             continue;
         }
