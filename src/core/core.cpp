@@ -38,6 +38,7 @@
 #include "core/hle/service/gsp/gsp.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
 #include "core/hle/service/ir/ir_rst.h"
+#include "core/hle/service/ldr_ro/ldr_ro.h"
 #include "core/hle/service/mic/mic_u.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/hle/service/service.h"
@@ -832,6 +833,13 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         cheat_engine.Connect();
 
         mhxx_fps_fixes.OnGameLoaded(title_id, *memory);
+        if (mhxx_fps_fixes.IsGameplayActive()) {
+            if (auto ro = service_manager->GetService<Service::LDR::RO>("ldr:ro")) {
+                ro->ForEachLoadedCRO([this](std::string_view name, VAddr base) {
+                    mhxx_fps_fixes.OnCroLoaded(name, base, *memory);
+                });
+            }
+        }
         for (const auto& cpu : cpu_cores) {
             cpu->ClearInstructionCache();
         }
