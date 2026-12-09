@@ -10,6 +10,7 @@
 #include "audio_core/lle/lle.h"
 #include "common/arch.h"
 #include "common/logging/log.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/arm/arm_interface.h"
 #include "core/arm/exclusive_monitor.h"
@@ -141,6 +142,13 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             status_details = e.what();
             return ResultStatus::ErrorSavestate;
         }
+        if (timing) {
+            const auto current_time = timing->GetGlobalTimeUs();
+            frame_limiter.Reset(current_time);
+            if (perf_stats) {
+                perf_stats->ResetTimingOrigin(current_time);
+            }
+        }
         frame_limiter.WaitOnce();
         return ResultStatus::Success;
     }
@@ -194,18 +202,32 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             }
         }
     } else {
-        // Now all cores are at the same global time. So we will run them one after the other
-        // with a max slice that is the minimum of all max slices of all cores
-        // TODO: Make special check for idle since we can easily revert the time of idle cores
-        s64 max_slice = Timing::MAX_SLICE_LENGTH;
+        // Now all cores are at the same global time. Run active cores with MAX_SLICE_LENGTH to
+        // keep cross-core synchronization tight, and fast-forward up to MAX_IDLE_SLICE_LENGTH
+        // when every core is idle with no ready threads or pending cross-core events.
+        s64 earliest_event = Timing::MAX_IDLE_SLICE_LENGTH;
         for (const auto& cpu_core : cpu_cores) {
             running_core = cpu_core.get();
             kernel->SetRunningCPU(running_core);
             cpu_core->GetTimer().Advance();
             cpu_core->PrepareReschedule();
             kernel->GetThreadManager(cpu_core->GetID()).Reschedule();
-            max_slice = std::min(max_slice, cpu_core->GetTimer().GetMaxSliceLength());
+            earliest_event = std::min(
+                earliest_event,
+                cpu_core->GetTimer().GetMaxSliceLength(Timing::MAX_IDLE_SLICE_LENGTH));
         }
+        bool all_cores_idle = true;
+        for (const auto& cpu_core : cpu_cores) {
+            auto& thread_manager = kernel->GetThreadManager(cpu_core->GetID());
+            if (thread_manager.GetCurrentThread() != nullptr || thread_manager.HaveReadyThreads() ||
+                cpu_core->GetTimer().HasPendingThreadSafeEvents()) {
+                all_cores_idle = false;
+                break;
+            }
+        }
+        s64 max_slice = all_cores_idle
+                            ? earliest_event
+                            : std::min<s64>(Timing::MAX_SLICE_LENGTH, earliest_event);
         for (auto& cpu_core : cpu_cores) {
             cpu_core->GetTimer().SetNextSlice(max_slice);
             auto start_ticks = cpu_core->GetTimer().GetTicks();
@@ -361,7 +383,9 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
     self_delete_pending = false;
 
     // Reset counters and set time origin to current frame
-    [[maybe_unused]] const PerfStats::Results result = GetAndResetPerfStats();
+    const auto initial_time = timing->GetGlobalTimeUs();
+    perf_stats->ResetTimingOrigin(initial_time);
+    frame_limiter.Reset(initial_time);
     perf_stats->BeginSystemFrame();
     return status;
 }
@@ -372,6 +396,10 @@ void System::PrepareReschedule() {
 }
 
 PerfStats::Results System::GetAndResetPerfStats() {
+    std::scoped_lock lock{perf_stats_mutex};
+    if (is_deserializing_state.load(std::memory_order_acquire)) {
+        return GetLastPerfStats();
+    }
     return (perf_stats && timing) ? perf_stats->GetAndResetStats(timing->GetGlobalTimeUs())
                                   : PerfStats::Results{};
 }
@@ -398,7 +426,9 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
                                   const Kernel::New3dsHwCapabilities& n3ds_hw_caps, u32 num_cores) {
     LOG_DEBUG(HW_Memory, "initialized OK");
 
-    memory = std::make_unique<Memory::MemorySystem>(*this);
+    if (!memory) {
+        memory = std::make_unique<Memory::MemorySystem>(*this);
+    }
 
     timing = std::make_unique<Timing>(num_cores, Settings::values.cpu_clock_percentage.GetValue(),
                                       movie.GetOverrideBaseTicks());
@@ -435,19 +465,26 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
 
     const auto audio_emulation = Settings::values.audio_emulation.GetValue();
     if (audio_emulation == Settings::AudioEmulation::HLE) {
-        dsp_core = std::make_unique<AudioCore::DspHle>(*this);
+        if (auto* dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get())) {
+            dsp_hle->RebindTiming(*timing, false);
+        } else {
+            dsp_core = std::make_unique<AudioCore::DspHle>(*this);
+            dsp_core->SetSink(Settings::values.output_type.GetValue(),
+                              Settings::values.output_device.GetValue());
+        }
     } else {
         const bool multithread = audio_emulation == Settings::AudioEmulation::LLEMultithreaded;
         dsp_core = std::make_unique<AudioCore::DspLle>(*this, multithread);
+        dsp_core->SetSink(Settings::values.output_type.GetValue(),
+                          Settings::values.output_device.GetValue());
     }
 
     memory->SetDSP(*dsp_core);
-
-    dsp_core->SetSink(Settings::values.output_type.GetValue(),
-                      Settings::values.output_device.GetValue());
     dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
 
-    telemetry_session = std::make_unique<Core::TelemetrySession>();
+    if (!telemetry_session) {
+        telemetry_session = std::make_unique<Core::TelemetrySession>();
+    }
 
 #ifdef ENABLE_SCRIPTING
     rpc_server = std::make_unique<RPC::Server>(*this);
@@ -469,7 +506,11 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     }
 
     auto gsp = service_manager->GetService<Service::GSP::GSP_GPU>("gsp::Gpu");
-    gpu = std::make_unique<VideoCore::GPU>(*this, emu_window, secondary_window);
+    if (gpu) {
+        gpu->RegisterTimingEvents(false);
+    } else {
+        gpu = std::make_unique<VideoCore::GPU>(*this, emu_window, secondary_window);
+    }
     gpu->SetInterruptHandler(
         [gsp](Service::GSP::InterruptId interrupt_id) { gsp->SignalInterrupt(interrupt_id); });
 
@@ -575,41 +616,65 @@ void System::RegisterImageInterface(std::shared_ptr<Frontend::ImageInterface> im
 }
 
 void System::Shutdown(bool is_deserializing) {
-    // Log last frame performance stats
-    const auto perf_results = GetAndResetPerfStats();
-    constexpr auto performance = Common::Telemetry::FieldType::Performance;
+    if (!is_deserializing) {
+        // Log last frame performance stats
+        const auto perf_results = GetAndResetPerfStats();
+        constexpr auto performance = Common::Telemetry::FieldType::Performance;
 
-    telemetry_session->AddField(performance, "Shutdown_EmulationSpeed",
-                                perf_results.emulation_speed * 100.0);
-    telemetry_session->AddField(performance, "Shutdown_Framerate", perf_results.game_fps);
-    telemetry_session->AddField(performance, "Shutdown_Frametime", perf_results.frametime * 1000.0);
-    telemetry_session->AddField(performance, "Mean_Frametime_MS",
-                                perf_stats ? perf_stats->GetMeanFrametime() : 0);
+        if (telemetry_session) {
+            telemetry_session->AddField(performance, "Shutdown_EmulationSpeed",
+                                        perf_results.emulation_speed * 100.0);
+            telemetry_session->AddField(performance, "Shutdown_Framerate", perf_results.game_fps);
+            telemetry_session->AddField(performance, "Shutdown_Frametime",
+                                        perf_results.frametime * 1000.0);
+            telemetry_session->AddField(performance, "Mean_Frametime_MS",
+                                        perf_stats ? perf_stats->GetMeanFrametime() : 0);
+        }
+    }
 
     // Shutdown emulation session
     is_powered_on = false;
     mhxx_fps_fixes.Reset();
 
-    gpu.reset();
+    if (is_deserializing && gpu) {
+        gpu->PrepareForLoadState();
+    } else {
+        gpu.reset();
+    }
+
     if (!is_deserializing) {
         GDBStub::Shutdown();
         perf_stats.reset();
         app_loader.reset();
         custom_tex_manager.reset();
+        telemetry_session.reset();
     } else if (custom_tex_manager) {
         custom_tex_manager->ClearAsyncUploads();
     }
-    telemetry_session.reset();
 #ifdef ENABLE_SCRIPTING
     rpc_server.reset();
 #endif
     archive_manager.reset();
     service_manager.reset();
-    dsp_core.reset();
+
+    if (is_deserializing &&
+        Settings::values.audio_emulation.GetValue() == Settings::AudioEmulation::HLE) {
+        if (auto* dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get())) {
+            dsp_hle->PrepareForLoadState();
+        } else {
+            dsp_core.reset();
+        }
+    } else {
+        dsp_core.reset();
+    }
+
     kernel.reset();
     cpu_cores.clear();
     exclusive_monitor.reset();
-    timing.reset();
+    {
+        std::scoped_lock lock{perf_stats_mutex};
+        timing.reset();
+    }
 
     if (video_dumper && video_dumper->IsDumping()) {
         video_dumper->StopDumping();
@@ -620,7 +685,11 @@ void System::Shutdown(bool is_deserializing) {
         room_member->SendGameInfo(game_info);
     }
 
-    memory.reset();
+    if (is_deserializing && memory) {
+        memory->Reset();
+    } else {
+        memory.reset();
+    }
 
     if (self_delete_pending)
         FileUtil::Delete(m_filepath);
@@ -708,6 +777,17 @@ void System::ApplySettings() {
 
 template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
+    bool gpu_preserved = false;
+    if (Archive::is_loading::value) {
+        std::scoped_lock lock{perf_stats_mutex};
+        is_deserializing_state.store(true, std::memory_order_release);
+    }
+    SCOPE_EXIT({
+        if (Archive::is_loading::value) {
+            std::scoped_lock lock{perf_stats_mutex};
+            is_deserializing_state.store(false, std::memory_order_release);
+        }
+    });
 
     u32 num_cores;
     if (Archive::is_saving::value) {
@@ -716,8 +796,10 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     ar& num_cores;
 
     if (Archive::is_loading::value) {
+        gpu_preserved = (gpu != nullptr);
+
         // When loading, we want to make sure any lingering state gets cleared out before we begin.
-        // Shutdown, but persist a few things between loads...
+        // Shutdown, but persist GPU/shader caches, RAM buffers, and audio sink between loads...
         Shutdown(true);
 
         // Re-initialize everything like it was before
@@ -727,9 +809,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             *m_emu_window, m_secondary_window, *memory_mode.first, *n3ds_hw_caps.first, num_cores);
     }
 
-    // Flush on save, don't flush on load
-    const bool should_flush = !Archive::is_loading::value;
-    gpu->ClearAll(should_flush);
+    // Flush on save; on load, Shutdown(true) already prepared a preserved GPU.
+    if (Archive::is_saving::value || !gpu_preserved) {
+        const bool should_flush = !Archive::is_loading::value;
+        gpu->ClearAll(should_flush);
+    }
     ar&* timing.get();
     for (u32 i = 0; i < num_cores; i++) {
         ar&* cpu_cores[i].get();
@@ -754,6 +838,9 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     // This needs to be set from somewhere - might as well be here!
     if (Archive::is_loading::value) {
         timing->UnlockEventQueue();
+        // Restore configured CPU clock speed (Timer::serialize constructs timers at 100%).
+        timing->UpdateClockSpeed(Settings::values.cpu_clock_percentage.GetValue());
+
         memory->SetDSP(*dsp_core);
         cheat_engine.Connect();
 
@@ -766,6 +853,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             custom_tex_manager->FindCustomTextures();
         }
 
+        if (!gpu_preserved) {
+            std::atomic_bool stop_loading{false};
+            gpu->Renderer().Rasterizer()->LoadDiskResources(stop_loading, {});
+        }
+
         gpu->Sync();
 
         // Re-register gpu callback, because gsp service changed after service_manager got
@@ -773,6 +865,14 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         auto gsp = service_manager->GetService<Service::GSP::GSP_GPU>("gsp::Gpu");
         gpu->SetInterruptHandler(
             [gsp](Service::GSP::InterruptId interrupt_id) { gsp->SignalInterrupt(interrupt_id); });
+
+        // Re-anchor frame pacing and performance stats to the loaded emulated time origin so
+        // rewinding time or load latency never causes post-load FPS/speed spikes or stalls.
+        const auto loaded_time = timing->GetGlobalTimeUs();
+        frame_limiter.Reset(loaded_time);
+        if (perf_stats) {
+            perf_stats->ResetTimingOrigin(loaded_time);
+        }
     }
 }
 

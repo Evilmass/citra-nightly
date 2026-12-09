@@ -138,4 +138,12 @@ void DescriptorSetProvider::FreeWithImage(vk::ImageView image_view) {
     }
 }
 
+void DescriptorSetProvider::FreeAll() {
+    free_sets.reserve(free_sets.size() + descriptor_set_map.size());
+    for (const auto& [data, set] : descriptor_set_map) {
+        free_sets.push_back(set);
+    }
+    descriptor_set_map.clear();
+}
+
 } // namespace Vulkan

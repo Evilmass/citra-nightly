@@ -704,7 +704,27 @@ void RasterizerOpenGL::FlushAndInvalidateRegion(PAddr addr, u32 size) {
 }
 
 void RasterizerOpenGL::ClearAll(bool flush) {
-    res_cache.ClearAll(flush);
+    if (flush) {
+        res_cache.FlushAll();
+    }
+
+    for (auto& unit : state.texture_units) {
+        unit.texture_2d = 0;
+        unit.sampler = 0;
+    }
+    state.color_buffer.texture_2d = 0;
+    state.image_shadow_buffer = 0;
+    state.image_shadow_texture.fill(0);
+    state.draw.read_framebuffer = 0;
+    state.draw.draw_framebuffer = 0;
+    state.Apply();
+
+    for (auto& unit : state.texture_units) {
+        unit.target = GL_TEXTURE_2D;
+    }
+
+    res_cache.ClearAll(false);
+    vertex_batch.clear();
 }
 
 bool RasterizerOpenGL::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {

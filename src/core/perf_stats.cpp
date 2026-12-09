@@ -160,13 +160,31 @@ PerfStats::Results PerfStats::GetAndResetStats(microseconds current_system_time_
     const auto now = Clock::now();
     // Walltime elapsed since stats were reset
     const auto interval = duration_cast<DoubleSecs>(now - reset_point).count();
+    if (interval <= 0.0 || current_system_time_us < reset_point_system_us) {
+        reset_point = now;
+        reset_point_system_us = current_system_time_us;
+        accumulated_frametime = Clock::duration::zero();
+        system_frames = 0;
+        game_frames = 0;
+        return last_stats;
+    }
+
+    // Right after a timing origin reset (boot or savestate load/save), wait until a minimum
+    // measurement window has elapsed so a 1 Hz UI poll firing shortly after LoadState does not
+    // flash 0 FPS or frame-quantization jitter for a full second.
+    if ((warming_up || system_frames == 0) && interval < 0.25) {
+        return last_stats;
+    }
+    warming_up = false;
 
     const auto system_us_per_second = (current_system_time_us - reset_point_system_us) / interval;
 
     last_stats.system_fps = static_cast<double>(system_frames) / interval;
     last_stats.game_fps = static_cast<double>(game_frames) / interval;
-    last_stats.frametime = duration_cast<DoubleSecs>(accumulated_frametime).count() /
-                           static_cast<double>(system_frames);
+    last_stats.frametime = system_frames > 0
+                               ? duration_cast<DoubleSecs>(accumulated_frametime).count() /
+                                     static_cast<double>(system_frames)
+                               : 0.0;
     last_stats.emulation_speed = system_us_per_second.count() / 1'000'000.0;
 
     // Reset counters
@@ -185,6 +203,21 @@ PerfStats::Results PerfStats::GetLastStats() {
     return last_stats;
 }
 
+void PerfStats::ResetTimingOrigin(microseconds current_system_time_us) {
+    std::scoped_lock lock{object_mutex};
+
+    const auto now = Clock::now();
+    reset_point = now;
+    reset_point_system_us = current_system_time_us;
+    accumulated_frametime = Clock::duration::zero();
+    system_frames = 0;
+    game_frames = 0;
+    frame_begin = now;
+    previous_frame_end = now;
+    previous_frame_length = Clock::duration::zero();
+    warming_up = true;
+}
+
 double PerfStats::GetLastFrameTimeScale() const {
     std::scoped_lock lock{object_mutex};
 
@@ -200,6 +233,12 @@ void FrameLimiter::WaitOnce() {
     }
 }
 
+void FrameLimiter::Reset(microseconds current_system_time_us) {
+    previous_system_time_us = current_system_time_us;
+    previous_walltime = Clock::now();
+    frame_limiting_delta_err = microseconds::zero();
+}
+
 void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     if (frame_advancing_enabled) {
         // Frame advancing is enabled: wait on event instead of doing framelimiting
@@ -212,6 +251,18 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     double sleep_scale = Settings::values.frame_limit.GetValue() / 100.0;
 
     if (Settings::values.frame_limit.GetValue() == 0) {
+        previous_system_time_us = current_system_time_us;
+        previous_walltime = now;
+        frame_limiting_delta_err = microseconds::zero();
+        return;
+    }
+
+    if (current_system_time_us < previous_system_time_us) {
+        // Emulated time moved backwards (e.g., after loading a savestate); re-anchor pacing
+        // instead of clamping delta_err to -max_lag_time_us and bursting frames.
+        previous_system_time_us = current_system_time_us;
+        previous_walltime = now;
+        frame_limiting_delta_err = microseconds::zero();
         return;
     }
 

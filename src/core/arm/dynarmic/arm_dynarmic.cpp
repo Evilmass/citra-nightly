@@ -117,8 +117,7 @@ public:
         parent.GetTimer().AddTicks(ticks);
     }
     std::uint64_t GetTicksRemaining() override {
-        s64 ticks = parent.GetTimer().GetDowncount();
-        return static_cast<u64>(ticks <= 0 ? 0 : ticks);
+        return parent.GetTimer().GetCpuTicksRemaining();
     }
     std::uint64_t GetTicksForCode(bool is_thumb, VAddr, std::uint32_t instruction) override {
         return Core::TicksForInstruction(is_thumb, instruction);
@@ -316,6 +315,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     }
     config.coprocessors[15] = std::make_shared<DynarmicCP15>(cp15_state);
     config.define_unpredictable_behaviour = true;
+    config.always_little_endian = true;
 
     // Multi-process state
     config.processor_id = GetID();

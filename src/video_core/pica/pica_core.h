@@ -269,6 +269,12 @@ private:
         ar& geometry_pipeline;
         ar& primitive_assembler;
         ar& cmd_list;
+        if (Archive::is_loading::value) {
+            vs_setup.cached_shader = nullptr;
+            vs_setup.entry_point = 0;
+            gs_setup.cached_shader = nullptr;
+            gs_setup.entry_point = 0;
+        }
     }
 
 private:

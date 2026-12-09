@@ -36,6 +36,10 @@ void DspInterface::EnableStretching(bool enable) {
     enable_time_stretching = enable;
 }
 
+void DspInterface::ResetAudioOutput() {
+    reset_audio_buffers.store(true, std::memory_order_release);
+}
+
 void DspInterface::OutputFrame(StereoFrame16 frame) {
     if (!sink) {
         return;
@@ -63,6 +67,14 @@ void DspInterface::OutputSample(std::array<s16, 2> sample) {
 }
 
 void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
+    if (reset_audio_buffers.exchange(false, std::memory_order_acq_rel)) {
+        // Drain pre-savestate audio on the consumer thread to avoid racing with fifo.Pop().
+        (void)fifo.Pop();
+        time_stretcher.Clear();
+        flushing_time_stretcher = false;
+        last_frame = {};
+    }
+
     // Determine if we should stretch based on the current emulation speed.
     const auto perf_stats = system.GetLastPerfStats();
     const auto should_stretch = enable_time_stretching && perf_stats.emulation_speed <= 95;

@@ -736,7 +736,20 @@ void RasterizerVulkan::FlushAndInvalidateRegion(PAddr addr, u32 size) {
 }
 
 void RasterizerVulkan::ClearAll(bool flush) {
-    res_cache.ClearAll(flush);
+    renderpass_cache.EndRendering();
+    if (flush) {
+        res_cache.FlushAll();
+    }
+    scheduler.Finish();
+
+    Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+    Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+    pipeline_cache.ResetBindings(null_surface.ImageView(), null_sampler.Handle(),
+                                 null_surface.StorageView());
+    runtime.FreeAllDescriptorSets();
+
+    res_cache.ClearAll(false);
+    vertex_batch.clear();
 }
 
 bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {

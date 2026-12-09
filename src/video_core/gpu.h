@@ -60,6 +60,13 @@ public:
     /// Flushes and invalidates all memory in the rasterizer cache and removes any leftover state.
     void ClearAll(bool flush);
 
+    /// Prepares a preserved GPU instance for loading a savestate (unschedules timing events,
+    /// clears stale callbacks/shader pointers, and drains renderer/rasterizer caches).
+    void PrepareForLoadState();
+
+    /// Registers GPU timing events against the current Core::Timing instance.
+    void RegisterTimingEvents(bool schedule_initial);
+
     /// Executes the provided GSP command.
     void Execute(const Service::GSP::Command& command);
 

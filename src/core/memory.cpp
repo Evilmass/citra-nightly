@@ -324,6 +324,11 @@ private:
             fcram.get(), save_n3ds_ram ? Memory::FCRAM_N3DS_SIZE : Memory::FCRAM_SIZE);
         ar& boost::serialization::make_binary_object(
             n3ds_extra_ram.get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
+        if (Archive::is_loading::value && !save_n3ds_ram) {
+            std::memset(fcram.get() + Memory::FCRAM_SIZE, 0,
+                        Memory::FCRAM_N3DS_SIZE - Memory::FCRAM_SIZE);
+            std::memset(n3ds_extra_ram.get(), 0, Memory::N3DS_EXTRA_RAM_SIZE);
+        }
         ar& cache_marker;
         ar& page_table_list;
         // dsp is set from Core::System at startup
@@ -370,6 +375,17 @@ MemorySystem::Impl::Impl(Core::System& system_)
 
 MemorySystem::MemorySystem(Core::System& system) : impl(std::make_unique<Impl>(system)) {}
 MemorySystem::~MemorySystem() = default;
+
+void MemorySystem::Reset() {
+    impl->current_page_table.reset();
+    impl->page_table_list.clear();
+    impl->cache_marker = {};
+    impl->dsp = nullptr;
+    impl->fcram_mem = std::make_shared<BackingMemImpl<Region::FCRAM>>(*impl);
+    impl->vram_mem = std::make_shared<BackingMemImpl<Region::VRAM>>(*impl);
+    impl->n3ds_extra_ram_mem = std::make_shared<BackingMemImpl<Region::N3DS>>(*impl);
+    impl->dsp_mem = std::make_shared<BackingMemImpl<Region::DSP>>(*impl);
+}
 
 template <class Archive>
 void MemorySystem::serialize(Archive& ar, const unsigned int file_version) {

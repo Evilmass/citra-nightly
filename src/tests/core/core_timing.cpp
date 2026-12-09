@@ -195,4 +195,75 @@ TEST_CASE("CoreTiming[ChainScheduling]", "[core]") {
     REQUIRE(MAX_SLICE_LENGTH == timing.GetTimer(0)->GetDowncount());
 }
 
+TEST_CASE("CoreTiming[ScaledCpuTicksAndIdleFastForward]", "[core]") {
+    // 300% CPU clock (New 3DS 804MHz): full 20,000-base-tick slice must grant 60,000 guest ticks
+    // and conserve exact ticks across mid-slice SVCs and tiny 1-cycle blocks.
+    Core::Timing timing(2, 300, 0);
+    auto timer0 = timing.GetTimer(0);
+    auto timer1 = timing.GetTimer(1);
+
+    timer0->Advance();
+    timer0->SetNextSlice(MAX_SLICE_LENGTH);
+    REQUIRE(timer0->GetDowncount() == MAX_SLICE_LENGTH);
+    REQUIRE(timer0->GetCpuTicksRemaining() == static_cast<u64>(MAX_SLICE_LENGTH) * 3u);
+
+    // Mid-slice SVC conservation: 1,000 executed + 59,000 remaining = 60,000 exact.
+    timer0->AddTicks(1000);
+    REQUIRE(timer0->GetDowncount() == MAX_SLICE_LENGTH - 333);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 59000u);
+    timer0->AddTicks(59000);
+    REQUIRE(timer0->GetDowncount() == 0);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 0u);
+
+    // Small-block fractional remainder: 3 x 1 guest tick at 300% = 1 base tick (never truncated).
+    timer0->Advance();
+    timer0->SetNextSlice(10);
+    for (int i = 0; i < 3; ++i) {
+        timer0->AddTicks(1);
+    }
+    REQUIRE(timer0->GetDowncount() == 9);
+    for (int i = 0; i < 27; ++i) {
+        timer0->AddTicks(1);
+    }
+    REQUIRE(timer0->GetDowncount() == 0);
+
+    // Non-integer clock ratio (250%): 3 + 2 = 5 guest ticks across 2 base ticks (exact 2.5x).
+    timing.UpdateClockSpeed(250);
+    timer0->Advance();
+    timer0->SetNextSlice(1);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 3u);
+    timer0->AddTicks(3);
+    REQUIRE(timer0->GetDowncount() == 0);
+    timer0->Advance();
+    timer0->SetNextSlice(1);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 2u);
+    timer0->AddTicks(2);
+    REQUIRE(timer0->GetDowncount() == 0);
+
+    // Underclocking (50%): 10 base ticks = 5 guest ticks.
+    timing.UpdateClockSpeed(50);
+    timer0->Advance();
+    timer0->SetNextSlice(10);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 5u);
+    timer0->AddTicks(5);
+    REQUIRE(timer0->GetDowncount() == 0);
+
+    // Idle fast-forward fallback and cross-core pending event detection.
+    timer0->Advance();
+    timer1->Advance();
+    REQUIRE(timer0->GetMaxSliceLength() == MAX_SLICE_LENGTH);
+    REQUIRE(timer0->GetMaxSliceLength(Core::Timing::MAX_IDLE_SLICE_LENGTH) ==
+            Core::Timing::MAX_IDLE_SLICE_LENGTH);
+    REQUIRE_FALSE(timer1->HasPendingThreadSafeEvents());
+
+    Core::TimingEventType* cb = timing.RegisterEvent("idle_cb", [](std::uintptr_t, s64) {});
+    timing.ScheduleEvent(50000, cb, 0, 0);
+    REQUIRE(timer0->GetMaxSliceLength(Core::Timing::MAX_IDLE_SLICE_LENGTH) == 50000);
+
+    // Scheduling onto a non-current core pushes into ts_queue so RunLoop won't over-fast-forward.
+    timing.SetCurrentTimer(0);
+    timing.ScheduleEvent(1000, cb, 0, 1);
+    REQUIRE(timer1->HasPendingThreadSafeEvents());
+}
+
 // TODO: Add tests for multiple timers

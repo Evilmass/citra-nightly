@@ -3,7 +3,9 @@
 // Refer to the license.txt file included.
 
 #include <chrono>
+#include <istream>
 #include <sstream>
+#include <streambuf>
 #include <cryptopp/hex.h>
 #include <fmt/format.h>
 #include "common/archives.h"
@@ -19,6 +21,49 @@
 #include "network/network.h"
 
 namespace Core {
+
+namespace {
+
+class MemoryStreamBuf final : public std::streambuf {
+public:
+    MemoryStreamBuf(const u8* data, std::size_t size) {
+        auto* begin = const_cast<char*>(reinterpret_cast<const char*>(data));
+        setg(begin, begin, begin + size);
+    }
+
+protected:
+    pos_type seekoff(off_type off, std::ios_base::seekdir dir,
+                     std::ios_base::openmode which) override {
+        if (!(which & std::ios_base::in)) {
+            return pos_type(off_type(-1));
+        }
+        char* target = nullptr;
+        switch (dir) {
+        case std::ios_base::beg:
+            target = eback() + off;
+            break;
+        case std::ios_base::cur:
+            target = gptr() + off;
+            break;
+        case std::ios_base::end:
+            target = egptr() + off;
+            break;
+        default:
+            return pos_type(off_type(-1));
+        }
+        if (target < eback() || target > egptr()) {
+            return pos_type(off_type(-1));
+        }
+        setg(eback(), target, egptr());
+        return pos_type(gptr() - eback());
+    }
+
+    pos_type seekpos(pos_type pos, std::ios_base::openmode which) override {
+        return seekoff(off_type(pos), std::ios_base::beg, which);
+    }
+};
+
+} // namespace
 
 #pragma pack(push, 1)
 struct CSTHeader {
@@ -173,7 +218,11 @@ void System::LoadState(u32 slot) {
 
     std::vector<u8> decompressed;
     {
-        std::vector<u8> buffer(FileUtil::GetSize(path) - sizeof(CSTHeader));
+        const u64 file_size = FileUtil::GetSize(path);
+        if (file_size < sizeof(CSTHeader)) {
+            throw std::runtime_error("Savestate file too small at " + path);
+        }
+        std::vector<u8> buffer(file_size - sizeof(CSTHeader));
 
         FileUtil::IOFile file(path, "rb");
 
@@ -195,10 +244,9 @@ void System::LoadState(u32 slot) {
         }
         decompressed = Common::Compression::DecompressDataZSTD(buffer);
     }
-    std::istringstream sstream{
-        std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
-        std::ios_base::binary};
-    decompressed.clear();
+
+    MemoryStreamBuf sbuf{decompressed.data(), decompressed.size()};
+    std::istream sstream{&sbuf};
 
     // Deserialize
     iarchive ia{sstream};

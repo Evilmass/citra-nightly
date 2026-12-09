@@ -701,6 +701,13 @@ void TextureRuntime::FreeDescriptorSetsWithImage(vk::ImageView image_view) {
     blit_helper.two_textures_provider.FreeWithImage(image_view);
 }
 
+void TextureRuntime::FreeAllDescriptorSets() {
+    texture_provider.FreeAll();
+    blit_helper.compute_provider.FreeAll();
+    blit_helper.compute_buffer_provider.FreeAll();
+    blit_helper.two_textures_provider.FreeAll();
+}
+
 Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params)
     : SurfaceBase{params}, runtime{&runtime_}, instance{&runtime_.GetInstance()},
       scheduler{&runtime_.GetScheduler()}, traits{instance->GetTraits(pixel_format)} {

@@ -45,6 +45,12 @@ public:
     void LoadComponent(std::span<const u8> buffer) override;
     void UnloadComponent() override;
 
+    /// Resets transient DSP HLE state and unschedules timing events while keeping the audio sink.
+    void PrepareForLoadState();
+
+    /// Registers the DSP HLE tick event against a new Core::Timing instance.
+    void RebindTiming(Core::Timing& timing, bool schedule_initial = false);
+
 private:
     struct Impl;
     friend struct Impl;

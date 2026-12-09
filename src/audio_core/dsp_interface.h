@@ -105,6 +105,8 @@ public:
     Sink& GetSink();
     /// Enable/Disable audio stretching.
     void EnableStretching(bool enable);
+    /// Signals the audio callback thread to discard buffered samples and clear stretcher state.
+    void ResetAudioOutput();
 
 protected:
     void OutputFrame(StereoFrame16 frame);
@@ -119,6 +121,7 @@ private:
     std::atomic<bool> enable_time_stretching = false;
     std::atomic<bool> performing_time_stretching = false;
     std::atomic<bool> flushing_time_stretcher = false;
+    std::atomic<bool> reset_audio_buffers = false;
     Common::RingBuffer<s16, 0x2000, 2> fifo;
     std::array<s16, 2> last_frame{};
     TimeStretcher time_stretcher;

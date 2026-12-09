@@ -550,6 +550,31 @@ void PipelineCache::SetBufferOffset(u32 binding, std::size_t offset) {
     }
 }
 
+void PipelineCache::ResetBindings(vk::ImageView null_image_view, vk::Sampler null_sampler,
+                                  vk::ImageView null_storage_view) {
+    descriptor_set_providers[1].FreeAll();
+    descriptor_set_providers[2].FreeAll();
+
+    for (u32 i = 0; i < 3; i++) {
+        update_data[1][i].image_info = vk::DescriptorImageInfo{
+            .sampler = null_sampler,
+            .imageView = null_image_view,
+            .imageLayout = vk::ImageLayout::eGeneral,
+        };
+    }
+
+    for (u32 i = 0; i < 7; i++) {
+        update_data[2][i].image_info = vk::DescriptorImageInfo{
+            .imageView = null_storage_view,
+            .imageLayout = vk::ImageLayout::eGeneral,
+        };
+    }
+
+    current_pipeline = nullptr;
+    bound_descriptor_sets.fill(VK_NULL_HANDLE);
+    set_dirty.set();
+}
+
 bool PipelineCache::IsCacheValid(std::span<const u8> data) const {
     if (data.size() < sizeof(vk::PipelineCacheHeaderVersionOne)) {
         LOG_ERROR(Render_Vulkan, "Pipeline cache failed validation: Invalid header");

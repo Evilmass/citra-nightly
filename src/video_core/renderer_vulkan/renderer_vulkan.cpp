@@ -102,6 +102,19 @@ void RendererVulkan::Sync() {
     rasterizer.SyncEntireState();
 }
 
+void RendererVulkan::PrepareForSavestate(bool flush) {
+    scheduler.Finish();
+    main_window.WaitPresent();
+    if (second_window) {
+        second_window->WaitPresent();
+    }
+    rasterizer.ClearAll(flush);
+    for (auto& info : screen_infos) {
+        info.image_view = info.texture.image_view;
+    }
+    present_set_provider.FreeAll();
+}
+
 void RendererVulkan::PrepareRendertarget() {
     const auto& framebuffer_config = pica.regs.framebuffer_config;
     const auto& regs_lcd = pica.regs_lcd;

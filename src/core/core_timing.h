@@ -175,17 +175,21 @@ public:
         BOOST_SERIALIZATION_SPLIT_MEMBER()
     };
 
-    // Cap slice length to 20,000 ARM11 cycles (~0.075 ms) instead of BASE_CLOCK_RATE_ARM11 / 234
-    // (~4.27 ms) to avoid multi-core idle desync wasting multiple milliseconds per cross-core
-    // synchronization (especially noticeable at 60 FPS), while preserving #5257 savestate layout.
+    // Cap active-core slice length to 20,000 ARM11 cycles (~0.075 ms) instead of
+    // BASE_CLOCK_RATE_ARM11 / 234 (~4.27 ms) to avoid multi-core idle desync wasting multiple
+    // milliseconds per cross-core synchronization (especially noticeable at 60 FPS), while
+    // preserving #5257 savestate layout.
     static constexpr int MAX_SLICE_LENGTH = 20000;
+    // When all CPU cores are idle simultaneously, no guest code can wake another core before the
+    // next CoreTiming event, so all cores can safely fast-forward together up to the stock slice.
+    static constexpr int MAX_IDLE_SLICE_LENGTH = BASE_CLOCK_RATE_ARM11 / 234;
 
     class Timer {
     public:
         Timer(s64 base_ticks = 0);
         ~Timer();
 
-        s64 GetMaxSliceLength() const;
+        s64 GetMaxSliceLength(s64 max_slice_length = MAX_SLICE_LENGTH) const;
 
         void Advance();
 
@@ -200,9 +204,16 @@ public:
 
         s64 GetDowncount() const;
 
+        /// Returns remaining guest CPU ticks for the current slice, scaled by cpu_clock_percentage.
+        u64 GetCpuTicksRemaining() const;
+
         void ForceExceptionCheck(s64 cycles);
 
         void MoveEvents();
+
+        [[nodiscard]] bool HasPendingThreadSafeEvents() const {
+            return !ts_queue.Empty();
+        }
 
     private:
         friend class Timing;
@@ -229,9 +240,10 @@ public:
         s64 executed_ticks = 0;
         u64 idled_cycles = 0;
 
-        // Stores a scaling for the internal clockspeed. Changing this number results in
-        // under/overclocking the guest cpu
-        double cpu_clock_scale = 1.0;
+        // Guest CPU clock percentage (100 = 268MHz, 300 = 804MHz) and transient fractional tick
+        // remainder so small blocks and SVCs never lose cycles to integer truncation.
+        u32 cpu_clock_percentage = 100;
+        u64 ticks_remainder = 0;
 
         template <class Archive>
         void serialize(Archive& ar, const unsigned int) {

@@ -62,6 +62,9 @@ public:
     void SetInterruptHandler(
         std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> handler);
 
+    void PrepareForLoadState();
+    void RebindTiming(Core::Timing& timing, bool schedule_initial);
+
 private:
     void ResetPipes();
     void WriteU16(DspPipe pipe_number, u16 value);
@@ -89,7 +92,8 @@ private:
     HLE::Mixers mixers{};
 
     DspHle& parent;
-    Core::Timing& core_timing;
+    Memory::MemorySystem& memory;
+    Core::Timing* core_timing{};
     Core::TimingEventType* tick_event{};
 
     std::unique_ptr<HLE::DecoderBase> aac_decoder{};
@@ -108,8 +112,8 @@ private:
     friend class boost::serialization::access;
 };
 
-DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& timing)
-    : parent(parent_), core_timing(timing) {
+DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory_, Core::Timing& timing)
+    : parent(parent_), memory(memory_) {
     dsp_memory.raw_memory.fill(0);
 
     for (auto& source : sources) {
@@ -117,15 +121,42 @@ DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& 
     }
 
     aac_decoder = std::make_unique<HLE::AACDecoder>(memory);
-    tick_event =
-        core_timing.RegisterEvent("AudioCore::DspHle::tick_event", [this](u64, s64 cycles_late) {
-            this->AudioTickCallback(cycles_late);
-        });
-    core_timing.ScheduleEvent(audio_frame_ticks, tick_event);
+    RebindTiming(timing, true);
 }
 
 DspHle::Impl::~Impl() {
-    core_timing.UnscheduleEvent(tick_event, 0);
+    if (core_timing && tick_event) {
+        core_timing->UnscheduleEvent(tick_event, 0);
+    }
+}
+
+void DspHle::Impl::PrepareForLoadState() {
+    if (core_timing && tick_event) {
+        core_timing->UnscheduleEvent(tick_event, 0);
+    }
+    core_timing = nullptr;
+    tick_event = nullptr;
+    ResetPipes();
+    dsp_memory.raw_memory.fill(0);
+    for (auto& source : sources) {
+        source.Reset();
+        source.SetMemory(memory);
+    }
+    mixers.Reset();
+    aac_decoder = std::make_unique<HLE::AACDecoder>(memory);
+    interrupt_handler = {};
+    parent.ResetAudioOutput();
+}
+
+void DspHle::Impl::RebindTiming(Core::Timing& timing, bool schedule_initial) {
+    core_timing = &timing;
+    tick_event =
+        core_timing->RegisterEvent("AudioCore::DspHle::tick_event", [this](u64, s64 cycles_late) {
+            this->AudioTickCallback(cycles_late);
+        });
+    if (schedule_initial) {
+        core_timing->ScheduleEvent(audio_frame_ticks, tick_event);
+    }
 }
 
 DspState DspHle::Impl::GetDspState() const {
@@ -414,7 +445,7 @@ void DspHle::Impl::AudioTickCallback(s64 cycles_late) {
     }
 
     // Reschedule recurrent event
-    core_timing.ScheduleEvent(audio_frame_ticks - cycles_late, tick_event);
+    core_timing->ScheduleEvent(audio_frame_ticks - cycles_late, tick_event);
 }
 
 DspHle::DspHle(Core::System& system, Memory::MemorySystem& memory, Core::Timing& timing)
@@ -467,6 +498,14 @@ void DspHle::LoadComponent(std::span<const u8> component_data) {
 
 void DspHle::UnloadComponent() {
     // Do nothing
+}
+
+void DspHle::PrepareForLoadState() {
+    impl->PrepareForLoadState();
+}
+
+void DspHle::RebindTiming(Core::Timing& timing, bool schedule_initial) {
+    impl->RebindTiming(timing, schedule_initial);
 }
 
 } // namespace AudioCore

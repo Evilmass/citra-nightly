@@ -129,6 +129,21 @@ RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::AnalyzeVertexArray
 }
 
 void RasterizerAccelerated::SyncEntireState() {
+    // Discard any pending vertices and force full shader/uniform/LUT resynchronization.
+    vertex_batch.clear();
+    user_config = {};
+    shader_dirty = true;
+    vs_uniform_block_data.dirty = true;
+    fs_uniform_block_data.dirty = true;
+    fs_uniform_block_data.lighting_lut_dirty.fill(true);
+    fs_uniform_block_data.lighting_lut_dirty_any = true;
+    fs_uniform_block_data.fog_lut_dirty = true;
+    fs_uniform_block_data.proctex_noise_lut_dirty = true;
+    fs_uniform_block_data.proctex_color_map_dirty = true;
+    fs_uniform_block_data.proctex_alpha_map_dirty = true;
+    fs_uniform_block_data.proctex_lut_dirty = true;
+    fs_uniform_block_data.proctex_diff_lut_dirty = true;
+
     // Sync renderer-specific fixed-function state
     SyncFixedState();
 
@@ -150,6 +165,7 @@ void RasterizerAccelerated::SyncEntireState() {
         SyncLightDiffuse(light_index);
         SyncLightAmbient(light_index);
         SyncLightPosition(light_index);
+        SyncLightSpotDirection(light_index);
         SyncLightDistanceAttenuationBias(light_index);
         SyncLightDistanceAttenuationScale(light_index);
     }
@@ -162,6 +178,7 @@ void RasterizerAccelerated::SyncEntireState() {
 
     for (u32 tex_index = 0; tex_index < 3; tex_index++) {
         SyncTextureLodBias(tex_index);
+        SyncTextureBorderColor(tex_index);
     }
 }
 

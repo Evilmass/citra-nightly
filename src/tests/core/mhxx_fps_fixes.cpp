@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <unordered_map>
 #include "core/core_timing.h"
 #include "core/hle/mhxx_fps_fixes.h"
@@ -70,6 +71,9 @@ public:
         Write32(MhxxFpsFixes::FN_W04_UPDATE + 4u, MhxxFpsFixes::ORIG_W04_WORD1);
         Write32(MhxxFpsFixes::FN_W10_UPDATE, MhxxFpsFixes::ORIG_W10_WORD0);
         Write32(MhxxFpsFixes::FN_W10_UPDATE + 4u, MhxxFpsFixes::ORIG_W10_WORD1);
+        Write32(MhxxFpsFixes::FN_LIMITER_CMP, MhxxFpsFixes::ORIG_LIMITER_WORD0);
+        Write32(MhxxFpsFixes::FN_LIMITER_CMP + 4u, MhxxFpsFixes::ORIG_LIMITER_WORD1);
+        Write32(MhxxFpsFixes::FN_LIMITER_SLEEP_CALL, MhxxFpsFixes::ORIG_LIMITER_SLEEP_WORD);
     }
 
 private:
@@ -86,6 +90,7 @@ TEST_CASE("MhxxFpsFixes[Lcd60HzTiming]", "[core]") {
     REQUIRE(VideoCore::FRAME_TICKS == 4468531ull);
     REQUIRE(std::fabs(SCREEN_REFRESH_RATE - 60.0) < 1e-5);
     REQUIRE(Core::Timing::MAX_SLICE_LENGTH == 20000);
+    REQUIRE(Core::Timing::MAX_IDLE_SLICE_LENGTH == BASE_CLOCK_RATE_ARM11 / 234);
 }
 
 TEST_CASE("MhxxFpsFixes[SignatureAndVirtualTrampolines]", "[core]") {
@@ -115,6 +120,7 @@ TEST_CASE("MhxxFpsFixes[SignatureAndVirtualTrampolines]", "[core]") {
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::FN_ATK_UPDATE) == 0xEF0000F0u);
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::FN_W04_UPDATE) == 0xEF0000F2u);
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::FN_W10_UPDATE) == 0xEF0000F4u);
+    REQUIRE(fixes.ReadCode(MhxxFpsFixes::FN_LIMITER_CMP) == 0xEF0000F6u);
 
     // Virtual trampolines emit original prologues, exact ARM branches, and exit SVCs.
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::TRAMP_ATK_EXEC) == MhxxFpsFixes::ORIG_ATK_WORD0);
@@ -128,6 +134,9 @@ TEST_CASE("MhxxFpsFixes[SignatureAndVirtualTrampolines]", "[core]") {
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::TRAMP_W10_EXEC) == MhxxFpsFixes::ORIG_W10_WORD0);
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::TRAMP_W10_BR) == 0xEA106A41u);
     REQUIRE(fixes.ReadCode(MhxxFpsFixes::TRAMP_W10_RET) == 0xEF0000F5u);
+
+    REQUIRE(fixes.ReadCode(MhxxFpsFixes::TRAMP_LIM_EXEC) == MhxxFpsFixes::ORIG_LIMITER_WORD0);
+    REQUIRE(fixes.ReadCode(MhxxFpsFixes::TRAMP_LIM_BR) == 0xEA1E795Au);
 
     // Unrelated addresses (including user cheat padding caves) stay untouched.
     REQUIRE_FALSE(fixes.ReadCode(0x00BF2500u).has_value());
@@ -373,4 +382,66 @@ TEST_CASE("MhxxFpsFixes[ShellStepBowPierceArrow60Fps]", "[core]") {
     run_arrow_gap(ARROW2);
     REQUIRE(ApproxEqual(mem.ReadF32(ARROW2 + MhxxFpsFixes::SH_POS), 340.0f));
     REQUIRE(ApproxEqual(mem.ReadF32(ARROW2 + MhxxFpsFixes::AR_REARM), 0.0f));
+}
+
+TEST_CASE("MhxxFpsFixes[LimiterPreciseSleep]", "[core]") {
+    auto to_bits = [](float v) {
+        u32 bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        return bits;
+    };
+
+    // Sub-2ms window (stock game skipped SleepThread and busy-waited on svcGetSystemTick).
+    const auto sleep_1p5ms = MhxxFpsFixes::ComputeLimiterSleepNs(1.5f);
+    REQUIRE(sleep_1p5ms.has_value());
+    REQUIRE(*sleep_1p5ms == 1'500'000 - MhxxFpsFixes::LIMITER_SPIN_MARGIN_NS);
+
+    // Multi-millisecond window (stock game slept floor(ms)-1 and spun for 1..2 ms).
+    const auto sleep_10p25ms = MhxxFpsFixes::ComputeLimiterSleepNs(10.25f);
+    REQUIRE(sleep_10p25ms.has_value());
+    REQUIRE(*sleep_10p25ms == 10'250'000 - MhxxFpsFixes::LIMITER_SPIN_MARGIN_NS);
+
+    // Within spin margin / zero / negative -> return 0 (skip SleepThread directly to spin check).
+    REQUIRE(MhxxFpsFixes::ComputeLimiterSleepNs(0.015f) == 0);
+    REQUIRE(MhxxFpsFixes::ComputeLimiterSleepNs(0.0f) == 0);
+    REQUIRE(MhxxFpsFixes::ComputeLimiterSleepNs(-2.5f) == 0);
+
+    // Out-of-range / non-finite -> nullopt (fall back to original instruction trampoline).
+    REQUIRE_FALSE(MhxxFpsFixes::ComputeLimiterSleepNs(250.0f).has_value());
+    REQUIRE_FALSE(
+        MhxxFpsFixes::ComputeLimiterSleepNs(std::numeric_limits<float>::quiet_NaN()).has_value());
+    REQUIRE_FALSE(
+        MhxxFpsFixes::ComputeLimiterSleepNs(std::numeric_limits<float>::infinity()).has_value());
+
+    // Verify register and PC routing in ApplyLimiterSleep.
+    MhxxFpsFixes fixes;
+    {
+        u32 r0 = to_bits(1.5f);
+        u32 r1 = 0xDEADBEEFu;
+        VAddr pc = 0;
+        fixes.ApplyLimiterSleep(r0, r0, r1, pc);
+        REQUIRE(pc == MhxxFpsFixes::FN_LIMITER_SLEEP_CALL);
+        const u64 ns = static_cast<u64>(r0) | (static_cast<u64>(r1) << 32u);
+        REQUIRE(ns == static_cast<u64>(1'500'000 - MhxxFpsFixes::LIMITER_SPIN_MARGIN_NS));
+    }
+    {
+        const u32 orig_r0 = to_bits(-0.5f);
+        u32 r0 = orig_r0;
+        u32 r1 = 0x12345678u;
+        VAddr pc = 0;
+        fixes.ApplyLimiterSleep(r0, r0, r1, pc);
+        REQUIRE(pc == MhxxFpsFixes::FN_LIMITER_SPIN_CHECK);
+        REQUIRE(r0 == orig_r0);
+        REQUIRE(r1 == 0x12345678u);
+    }
+    {
+        const u32 orig_r0 = to_bits(500.0f);
+        u32 r0 = orig_r0;
+        u32 r1 = 0x12345678u;
+        VAddr pc = 0;
+        fixes.ApplyLimiterSleep(r0, r0, r1, pc);
+        REQUIRE(pc == MhxxFpsFixes::TRAMP_LIM_EXEC);
+        REQUIRE(r0 == orig_r0);
+        REQUIRE(r1 == 0x12345678u);
+    }
 }

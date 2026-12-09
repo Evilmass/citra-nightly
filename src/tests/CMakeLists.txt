@@ -8,6 +8,7 @@ add_executable(tests
     core/memory/memory.cpp
     core/memory/vm_manager.cpp
     core/mhxx_fps_fixes.cpp
+    core/savestate_perf.cpp
     precompiled_headers.h
     audio_core/hle/hle.cpp
     audio_core/hle/source.cpp

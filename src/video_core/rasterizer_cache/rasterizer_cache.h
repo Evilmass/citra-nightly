@@ -1206,12 +1206,28 @@ bool RasterizerCache<T>::IntervalHasInvalidPixelFormat(const SurfaceParams& para
 
 template <class T>
 void RasterizerCache<T>::ClearAll(bool flush) {
-    const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);
+    custom_tex_manager.ClearAsyncUploads();
     // Force flush all surfaces from the cache
     if (flush) {
-        FlushRegion(0x0, 0xFFFFFFFF);
+        FlushAll();
     }
-    // Unmark all of the marked pages
+
+    // Properly unregister all tracked surfaces so cached surfaces and framebuffers are
+    // garbage-collected instead of leaking VRAM across savestate save/load.
+    for (auto& [page, surfaces] : page_table) {
+        while (!surfaces.empty()) {
+            UnregisterSurface(surfaces.back());
+        }
+    }
+    for (auto& [config, cube] : texture_cube_cache) {
+        if (cube.surface_id) {
+            sentenced.emplace_back(cube.surface_id, frame_tick);
+        }
+    }
+    texture_cube_cache.clear();
+
+    // Unmark any residual marked pages
+    const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);
     for (auto& pair : RangeFromInterval(cached_pages, flush_interval)) {
         const auto interval = pair.first & flush_interval;
 
@@ -1222,10 +1238,20 @@ void RasterizerCache<T>::ClearAll(bool flush) {
         memory.RasterizerMarkRegionCached(interval_start_addr, interval_size, false);
     }
 
-    // Remove the whole cache without really looking at it.
+    // Remove the whole cache and immediately collect sentenced GPU resources.
     cached_pages -= flush_interval;
     dirty_regions.clear();
     page_table.clear();
+
+    runtime.Finish();
+    frame_tick += runtime.RemoveThreshold();
+    RunGarbageCollector();
+
+    for (const auto& [params, fb_id] : framebuffers) {
+        slot_framebuffers.erase(fb_id);
+    }
+    framebuffers.clear();
+    fb_params = {};
 }
 
 template <class T>

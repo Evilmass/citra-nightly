@@ -34,6 +34,9 @@ public:
     static constexpr VAddr FN_ATK_UPDATE = 0x0099BFDCu; // MhHitAtk::update (vt 0x00CF955C + 0x18)
     static constexpr VAddr FN_W04_UPDATE = 0x00500270u; // uShellPlw04_000::update (vt 0x00CDF2E0 + 0x24)
     static constexpr VAddr FN_W10_UPDATE = 0x0050A92Cu; // uShellPlw10_000::update (vt 0x00CDFF88 + 0x24)
+    static constexpr VAddr FN_LIMITER_CMP = 0x0088E5A0u;        // cmp r0, #0x40000000 (2.0f ms check)
+    static constexpr VAddr FN_LIMITER_SLEEP_CALL = 0x0088E5CCu; // bl #0x12ddbc (svcSleepThread)
+    static constexpr VAddr FN_LIMITER_SPIN_CHECK = 0x0088E5D0u; // vldr s0, [r6, #0x5c]
 
     // Expected original entry words at each hooked function (version guard)
     static constexpr u32 ORIG_ATK_WORD0 = 0xE92D41F0u; // push {r4, r5, r6, r7, r8, lr}
@@ -42,10 +45,13 @@ public:
     static constexpr u32 ORIG_W04_WORD1 = 0xE1A04000u; // mov  r4, r0
     static constexpr u32 ORIG_W10_WORD0 = 0xE92D41F0u; // push {r4, r5, r6, r7, r8, lr}
     static constexpr u32 ORIG_W10_WORD1 = 0xE1A04000u; // mov  r4, r0
+    static constexpr u32 ORIG_LIMITER_WORD0 = 0xE3500101u;      // cmp  r0, #0x40000000
+    static constexpr u32 ORIG_LIMITER_WORD1 = 0xBA000009u;      // blt  #0x88e5d0
+    static constexpr u32 ORIG_LIMITER_SLEEP_WORD = 0xEBE27DFAu; // bl   #0x12ddbc
 
     // Unmapped virtual-only trampoline space (< PROCESS_IMAGE_VADDR 0x00100000)
     static constexpr VAddr TRAMP_BASE = 0x000F0000u;
-    static constexpr VAddr TRAMP_END = 0x000F0030u;
+    static constexpr VAddr TRAMP_END = 0x000F0038u;
 
     static constexpr VAddr TRAMP_ATK_EXEC = TRAMP_BASE + 0x00u;
     static constexpr VAddr TRAMP_ATK_BR = TRAMP_BASE + 0x04u;
@@ -59,6 +65,9 @@ public:
     static constexpr VAddr TRAMP_W10_BR = TRAMP_BASE + 0x24u;
     static constexpr VAddr TRAMP_W10_RET = TRAMP_BASE + 0x28u;
 
+    static constexpr VAddr TRAMP_LIM_EXEC = TRAMP_BASE + 0x30u;
+    static constexpr VAddr TRAMP_LIM_BR = TRAMP_BASE + 0x34u;
+
     // Private SVC immediates intercepted before 3DS kernel SVC dispatch
     static constexpr u32 SVC_ATK_ENTER = 0x00F0u;
     static constexpr u32 SVC_ATK_EXIT = 0x00F1u;
@@ -66,6 +75,12 @@ public:
     static constexpr u32 SVC_W04_EXIT = 0x00F3u;
     static constexpr u32 SVC_W10_ENTER = 0x00F4u;
     static constexpr u32 SVC_W10_EXIT = 0x00F5u;
+    static constexpr u32 SVC_LIMITER_SLEEP = 0x00F6u;
+
+    // Frame limiter precise-sleep tuning (Citra wakes svcSleepThread at exact CoreTiming ticks)
+    static constexpr float LIMITER_MAX_SLEEP_MS = 200.0f;
+    static constexpr s64 LIMITER_SPIN_MARGIN_NS = 5'000;
+    static constexpr s64 LIMITER_MIN_SLEEP_NS = 10'000;
 
     // Verified 3DS MHXX v1.4.0 struct offsets
     static constexpr u32 SYS_STEP = 0x5Cu;
@@ -161,6 +176,18 @@ public:
         return active && shellstep_enabled;
     }
 
+    [[nodiscard]] bool IsLimiterSleepEnabled() const {
+        return active && limiter_sleep_enabled;
+    }
+
+    /**
+     * Computes the svcSleepThread duration (ns) for MHXX's frame limiter given remaining_ms.
+     * Returns std::nullopt to fall back to the original instruction path (NaN/Inf/huge values),
+     * 0 to skip sleeping and go straight to the spin check, or > 0 ns to sleep via 0x0088E5CC.
+     */
+    [[nodiscard]] static std::optional<s64> ComputeLimiterSleepNs(float remaining_ms);
+    void ApplyLimiterSleep(u32 r0_bits, u32& out_r0, u32& out_r1, VAddr& out_pc) const;
+
     /**
      * Virtual instruction fetch hook for Dynarmic/DynCom.
      * Returns an override instruction word for hooked entries and virtual trampolines,
@@ -208,6 +235,7 @@ private:
     bool active{false};
     bool atkstep_enabled{true};
     bool shellstep_enabled{true};
+    bool limiter_sleep_enabled{true};
 
     // atkstep state (mirrors MHGURecomp/runtime/hle/atkstep.c)
     static constexpr int ATK_SLOTS = 256;

@@ -82,6 +82,7 @@ public:
     void SwapBuffers() override;
     void TryPresent(int timeout_ms, bool is_secondary) override {}
     void Sync() override;
+    void PrepareForSavestate(bool flush) override;
 
 private:
     void ReloadPipeline();

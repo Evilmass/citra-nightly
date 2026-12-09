@@ -63,6 +63,13 @@ public:
     /// Synchronizes fixed function renderer state
     virtual void Sync() {}
 
+    /// Prepares renderer and rasterizer caches for savestate save or load
+    virtual void PrepareForSavestate(bool flush) {
+        if (auto* rasterizer = Rasterizer()) {
+            rasterizer->ClearAll(flush);
+        }
+    }
+
     /// This is called to notify the rendering backend of a surface change
     virtual void NotifySurfaceChanged() {}
 

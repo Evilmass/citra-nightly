@@ -881,4 +881,15 @@ void RendererOpenGL::Sync() {
     rasterizer.SyncEntireState();
 }
 
+void RendererOpenGL::PrepareForSavestate(bool flush) {
+    for (auto& info : screen_infos) {
+        info.display_texture = info.texture.resource.handle;
+    }
+    for (auto& unit : state.texture_units) {
+        unit.texture_2d = 0;
+        unit.sampler = 0;
+    }
+    rasterizer.ClearAll(flush);
+}
+
 } // namespace OpenGL

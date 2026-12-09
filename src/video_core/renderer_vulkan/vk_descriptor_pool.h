@@ -68,6 +68,9 @@ public:
 
     void FreeWithImage(vk::ImageView image_view);
 
+    /// Returns all cached descriptor sets back to the free list (caller must ensure GPU is idle).
+    void FreeAll();
+
     [[nodiscard]] vk::DescriptorSetLayout Layout() const noexcept {
         return *layout;
     }

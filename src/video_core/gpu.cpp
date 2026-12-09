@@ -26,7 +26,6 @@ MICROPROFILE_DEFINE(GPU_DisplayTransfer, "GPU", "DisplayTransfer", MP_RGB(100, 1
 MICROPROFILE_DEFINE(GPU_CmdlistProcessing, "GPU", "Cmdlist Processing", MP_RGB(100, 255, 100));
 
 struct GPU::Impl {
-    Core::Timing& timing;
     Core::System& system;
     Memory::MemorySystem& memory;
     std::shared_ptr<Pica::DebugContext> debug_context;
@@ -35,13 +34,13 @@ struct GPU::Impl {
     std::unique_ptr<RendererBase> renderer;
     RasterizerInterface* rasterizer;
     std::unique_ptr<SwRenderer::SwBlitter> sw_blitter;
-    Core::TimingEventType* vblank_event;
+    Core::TimingEventType* vblank_event{};
     Service::GSP::InterruptHandler signal_interrupt;
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
                   Frontend::EmuWindow* secondary_window)
-        : timing{system.CoreTiming()}, system{system}, memory{system.Memory()},
-          debug_context{Pica::g_debug_context}, pica{memory, debug_context},
+        : system{system}, memory{system.Memory()}, debug_context{Pica::g_debug_context},
+          pica{memory, debug_context},
           renderer{VideoCore::CreateRenderer(emu_window, secondary_window, pica, system)},
           rasterizer{renderer->Rasterizer()}, sw_blitter{std::make_unique<SwRenderer::SwBlitter>(
                                                   memory, rasterizer)} {}
@@ -51,10 +50,7 @@ struct GPU::Impl {
 GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
          Frontend::EmuWindow* secondary_window)
     : impl{std::make_unique<Impl>(system, emu_window, secondary_window)} {
-    impl->vblank_event = impl->timing.RegisterEvent(
-        "GPU::VBlankCallback",
-        [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
-    impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
+    RegisterTimingEvents(true);
 
     // Bind the rasterizer to the PICA GPU
     impl->pica.BindRasterizer(impl->rasterizer);
@@ -101,7 +97,31 @@ void GPU::InvalidateRegion(PAddr addr, u32 size) {
 }
 
 void GPU::ClearAll(bool flush) {
-    impl->rasterizer->ClearAll(flush);
+    impl->renderer->PrepareForSavestate(flush);
+}
+
+void GPU::PrepareForLoadState() {
+    if (impl->vblank_event) {
+        impl->system.CoreTiming().UnscheduleEvent(impl->vblank_event, 0);
+        impl->vblank_event = nullptr;
+    }
+    impl->signal_interrupt = {};
+    impl->pica.SetInterruptHandler(impl->signal_interrupt);
+    impl->pica.vs_setup.cached_shader = nullptr;
+    impl->pica.vs_setup.entry_point = 0;
+    impl->pica.gs_setup.cached_shader = nullptr;
+    impl->pica.gs_setup.entry_point = 0;
+    impl->renderer->PrepareForSavestate(false);
+}
+
+void GPU::RegisterTimingEvents(bool schedule_initial) {
+    auto& timing = impl->system.CoreTiming();
+    impl->vblank_event = timing.RegisterEvent(
+        "GPU::VBlankCallback",
+        [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
+    if (schedule_initial) {
+        timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
+    }
 }
 
 void GPU::Execute(const Service::GSP::Command& command) {
@@ -415,7 +435,7 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     impl->signal_interrupt(Service::GSP::InterruptId::PDC1);
 
     // Reschedule recurrent event
-    impl->timing.ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
+    impl->system.CoreTiming().ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
 }
 
 template <class Archive>

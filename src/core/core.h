@@ -443,6 +443,8 @@ private:
     static System s_instance;
 
     std::atomic_bool is_powered_on{};
+    std::atomic_bool is_deserializing_state{false};
+    std::mutex perf_stats_mutex;
 
     ResultStatus status = ResultStatus::Success;
     std::string status_details = "";

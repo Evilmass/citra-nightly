@@ -81,6 +81,11 @@ public:
     /// Sets the dynamic offset for the uniform buffer at binding
     void SetBufferOffset(u32 binding, std::size_t offset);
 
+    /// Resets transient image bindings and frees image descriptor sets (caller must ensure GPU is
+    /// idle), while preserving all compiled shaders and graphics pipelines.
+    void ResetBindings(vk::ImageView null_image_view, vk::Sampler null_sampler,
+                       vk::ImageView null_storage_view);
+
 private:
     /// Builds the rasterizer pipeline layout
     void BuildLayout();

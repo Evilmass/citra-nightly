@@ -59,6 +59,7 @@ private:
 MhxxFpsFixes::MhxxFpsFixes() {
     atkstep_enabled = !IsEnvEnabled("CITRA_NO_MHXX_ATKSTEP");
     shellstep_enabled = !IsEnvEnabled("CITRA_NO_MHXX_SHELLSTEP");
+    limiter_sleep_enabled = !IsEnvEnabled("CITRA_NO_MHXX_LIMITER");
 }
 
 void MhxxFpsFixes::ClearState() {
@@ -90,7 +91,7 @@ void MhxxFpsFixes::OnGameLoaded(u64 title_id, MemoryView& memory) {
         return;
     }
 
-    if (!atkstep_enabled && !shellstep_enabled) {
+    if (!atkstep_enabled && !shellstep_enabled && !limiter_sleep_enabled) {
         LOG_INFO(Core, "MHXX 60fps gameplay fixes disabled via environment variables");
         return;
     }
@@ -100,7 +101,10 @@ void MhxxFpsFixes::OnGameLoaded(u64 title_id, MemoryView& memory) {
                           memory.IsReadable(FN_W04_UPDATE) &&
                           memory.IsReadable(FN_W04_UPDATE + 4u) &&
                           memory.IsReadable(FN_W10_UPDATE) &&
-                          memory.IsReadable(FN_W10_UPDATE + 4u);
+                          memory.IsReadable(FN_W10_UPDATE + 4u) &&
+                          memory.IsReadable(FN_LIMITER_CMP) &&
+                          memory.IsReadable(FN_LIMITER_CMP + 4u) &&
+                          memory.IsReadable(FN_LIMITER_SLEEP_CALL);
     if (!readable) {
         LOG_WARNING(Core, "MHXX detected (title {:016X}), but code addresses are not mapped",
                     title_id);
@@ -113,22 +117,28 @@ void MhxxFpsFixes::OnGameLoaded(u64 title_id, MemoryView& memory) {
     const u32 w04_1 = memory.Read32(FN_W04_UPDATE + 4u);
     const u32 w10_0 = memory.Read32(FN_W10_UPDATE);
     const u32 w10_1 = memory.Read32(FN_W10_UPDATE + 4u);
+    const u32 lim0 = memory.Read32(FN_LIMITER_CMP);
+    const u32 lim1 = memory.Read32(FN_LIMITER_CMP + 4u);
+    const u32 lim_sleep = memory.Read32(FN_LIMITER_SLEEP_CALL);
 
     const bool signature_ok = atk0 == ORIG_ATK_WORD0 && atk1 == ORIG_ATK_WORD1 &&
                               w04_0 == ORIG_W04_WORD0 && w04_1 == ORIG_W04_WORD1 &&
-                              w10_0 == ORIG_W10_WORD0 && w10_1 == ORIG_W10_WORD1;
+                              w10_0 == ORIG_W10_WORD0 && w10_1 == ORIG_W10_WORD1 &&
+                              lim0 == ORIG_LIMITER_WORD0 && lim1 == ORIG_LIMITER_WORD1 &&
+                              lim_sleep == ORIG_LIMITER_SLEEP_WORD;
     if (!signature_ok) {
         LOG_WARNING(Core,
                     "MHXX title {:016X} code signature mismatch (expected JP v1.4.0); "
                     "60fps gameplay fixes inactive "
-                    "[atk={:08X}/{:08X} w04={:08X}/{:08X} w10={:08X}/{:08X}]",
-                    title_id, atk0, atk1, w04_0, w04_1, w10_0, w10_1);
+                    "[atk={:08X}/{:08X} w04={:08X}/{:08X} w10={:08X}/{:08X} lim={:08X}/{:08X}/{:08X}]",
+                    title_id, atk0, atk1, w04_0, w04_1, w10_0, w10_1, lim0, lim1, lim_sleep);
         return;
     }
 
     active = true;
-    LOG_INFO(Core, "MHXX JP v1.4.0 60fps gameplay fixes activated (atkstep={}, shellstep={})",
-             atkstep_enabled, shellstep_enabled);
+    LOG_INFO(Core,
+             "MHXX JP v1.4.0 60fps gameplay fixes activated (atkstep={}, shellstep={}, limiter_sleep={})",
+             atkstep_enabled, shellstep_enabled, limiter_sleep_enabled);
 }
 
 void MhxxFpsFixes::CheckGuestCodeModified(Memory::MemorySystem& memory) {
@@ -149,18 +159,60 @@ void MhxxFpsFixes::CheckGuestCodeModified(MemoryView& memory) {
                         memory.IsReadable(FN_W04_UPDATE + 4u) &&
                         memory.IsReadable(FN_W10_UPDATE) &&
                         memory.IsReadable(FN_W10_UPDATE + 4u) &&
+                        memory.IsReadable(FN_LIMITER_CMP) &&
+                        memory.IsReadable(FN_LIMITER_CMP + 4u) &&
+                        memory.IsReadable(FN_LIMITER_SLEEP_CALL) &&
                         memory.Read32(FN_ATK_UPDATE) == ORIG_ATK_WORD0 &&
                         memory.Read32(FN_ATK_UPDATE + 4u) == ORIG_ATK_WORD1 &&
                         memory.Read32(FN_W04_UPDATE) == ORIG_W04_WORD0 &&
                         memory.Read32(FN_W04_UPDATE + 4u) == ORIG_W04_WORD1 &&
                         memory.Read32(FN_W10_UPDATE) == ORIG_W10_WORD0 &&
-                        memory.Read32(FN_W10_UPDATE + 4u) == ORIG_W10_WORD1;
+                        memory.Read32(FN_W10_UPDATE + 4u) == ORIG_W10_WORD1 &&
+                        memory.Read32(FN_LIMITER_CMP) == ORIG_LIMITER_WORD0 &&
+                        memory.Read32(FN_LIMITER_CMP + 4u) == ORIG_LIMITER_WORD1 &&
+                        memory.Read32(FN_LIMITER_SLEEP_CALL) == ORIG_LIMITER_SLEEP_WORD;
     if (!intact) {
         LOG_INFO(Core,
                  "MHXX built-in 60fps hooks deactivated: guest code modified at hook entry "
                  "(yielding to 3GX plugin or external patch)");
         Reset();
     }
+}
+
+std::optional<s64> MhxxFpsFixes::ComputeLimiterSleepNs(float remaining_ms) {
+    if (!std::isfinite(remaining_ms) || remaining_ms > LIMITER_MAX_SLEEP_MS) {
+        return std::nullopt;
+    }
+    if (remaining_ms <= 0.0f) {
+        return 0;
+    }
+    const s64 remaining_ns = static_cast<s64>(static_cast<double>(remaining_ms) * 1'000'000.0);
+    if (remaining_ns <= LIMITER_SPIN_MARGIN_NS + LIMITER_MIN_SLEEP_NS) {
+        return 0;
+    }
+    return remaining_ns - LIMITER_SPIN_MARGIN_NS;
+}
+
+void MhxxFpsFixes::ApplyLimiterSleep(u32 r0_bits, u32& out_r0, u32& out_r1, VAddr& out_pc) const {
+    if (!limiter_sleep_enabled) {
+        out_pc = TRAMP_LIM_EXEC;
+        return;
+    }
+    float remaining_ms = 0.0f;
+    std::memcpy(&remaining_ms, &r0_bits, sizeof(remaining_ms));
+    const auto sleep_ns = ComputeLimiterSleepNs(remaining_ms);
+    if (!sleep_ns.has_value()) {
+        out_pc = TRAMP_LIM_EXEC;
+        return;
+    }
+    if (*sleep_ns <= 0) {
+        out_pc = FN_LIMITER_SPIN_CHECK;
+        return;
+    }
+    const u64 ns = static_cast<u64>(*sleep_ns);
+    out_r0 = static_cast<u32>(ns & 0xFFFFFFFFu);
+    out_r1 = static_cast<u32>(ns >> 32u);
+    out_pc = FN_LIMITER_SLEEP_CALL;
 }
 
 std::optional<u32> MhxxFpsFixes::ReadCode(VAddr vaddr) const {
@@ -171,9 +223,11 @@ std::optional<u32> MhxxFpsFixes::ReadCode(VAddr vaddr) const {
     static constexpr u32 BR_ATK = MakeArmBranch(TRAMP_ATK_BR, FN_ATK_UPDATE + 4u);
     static constexpr u32 BR_W04 = MakeArmBranch(TRAMP_W04_BR, FN_W04_UPDATE + 4u);
     static constexpr u32 BR_W10 = MakeArmBranch(TRAMP_W10_BR, FN_W10_UPDATE + 4u);
+    static constexpr u32 BR_LIM = MakeArmBranch(TRAMP_LIM_BR, FN_LIMITER_CMP + 4u);
     static_assert(BR_ATK == 0xEA22AFF5u);
     static_assert(BR_W04 == 0xEA104096u);
     static_assert(BR_W10 == 0xEA106A41u);
+    static_assert(BR_LIM == 0xEA1E795Au);
 
     if (vaddr == FN_ATK_UPDATE) {
         if (atkstep_enabled) {
@@ -190,6 +244,12 @@ std::optional<u32> MhxxFpsFixes::ReadCode(VAddr vaddr) const {
     if (vaddr == FN_W10_UPDATE) {
         if (shellstep_enabled) {
             return MakeArmSvc(SVC_W10_ENTER);
+        }
+        return std::nullopt;
+    }
+    if (vaddr == FN_LIMITER_CMP) {
+        if (limiter_sleep_enabled) {
+            return MakeArmSvc(SVC_LIMITER_SLEEP);
         }
         return std::nullopt;
     }
@@ -217,6 +277,10 @@ std::optional<u32> MhxxFpsFixes::ReadCode(VAddr vaddr) const {
         return BR_W10;
     case TRAMP_W10_RET:
         return MakeArmSvc(SVC_W10_EXIT);
+    case TRAMP_LIM_EXEC:
+        return ORIG_LIMITER_WORD0;
+    case TRAMP_LIM_BR:
+        return BR_LIM;
     default:
         return std::nullopt;
     }
@@ -588,7 +652,7 @@ void MhxxFpsFixes::ApplyW10Post(const PendingW10& state, MemoryView& mem) {
 }
 
 bool MhxxFpsFixes::HandleSvc(u32 swi, ARM_Interface& cpu, Memory::MemorySystem& memory) {
-    if (!active || swi < SVC_ATK_ENTER || swi > SVC_W10_EXIT) {
+    if (!active || swi < SVC_ATK_ENTER || swi > SVC_LIMITER_SLEEP) {
         return false;
     }
 
@@ -730,6 +794,16 @@ bool MhxxFpsFixes::HandleSvc(u32 swi, ARM_Interface& cpu, Memory::MemorySystem& 
                 break;
             }
         }
+        return true;
+    }
+    case SVC_LIMITER_SLEEP: {
+        u32 r0 = cpu.GetReg(0);
+        u32 r1 = cpu.GetReg(1);
+        VAddr next_pc = TRAMP_LIM_EXEC;
+        ApplyLimiterSleep(r0, r0, r1, next_pc);
+        cpu.SetReg(0, r0);
+        cpu.SetReg(1, r1);
+        cpu.SetPC(next_pc);
         return true;
     }
     default:

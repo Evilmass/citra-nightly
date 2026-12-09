@@ -54,6 +54,7 @@ public:
     void PrepareVideoDumping() override;
     void CleanupVideoDumping() override;
     void Sync() override;
+    void PrepareForSavestate(bool flush) override;
 
 private:
     void InitOpenGLObjects();

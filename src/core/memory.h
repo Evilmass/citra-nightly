@@ -240,6 +240,9 @@ public:
     explicit MemorySystem(Core::System& system);
     ~MemorySystem();
 
+    /// Resets page tables, cache markers, and DSP pointer while preserving backing RAM allocations.
+    void Reset();
+
     /**
      * Maps an allocated buffer onto a region of the emulated process address space.
      *

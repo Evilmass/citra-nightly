@@ -88,6 +88,10 @@ public:
     /// Removes any descriptor sets that contain the provided image view.
     void FreeDescriptorSetsWithImage(vk::ImageView image_view);
 
+    /// Frees all cached descriptor sets across texture and blit providers (caller must ensure GPU
+    /// is idle).
+    void FreeAllDescriptorSets();
+
 private:
     /// Clears a partial texture rect using a clear rectangle
     void ClearTextureWithRenderpass(Surface& surface, const VideoCore::TextureClear& clear);
