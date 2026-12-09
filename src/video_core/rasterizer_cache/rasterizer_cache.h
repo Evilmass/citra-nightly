@@ -81,6 +81,7 @@ RasterizerCache<T>::RasterizerCache(Memory::MemorySystem& memory_,
 
 template <class T>
 RasterizerCache<T>::~RasterizerCache() {
+    custom_tex_manager.ClearAsyncUploads();
     ClearAll(false);
 }
 
@@ -1394,6 +1395,7 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
 
 template <class T>
 void RasterizerCache<T>::UnregisterAll() {
+    custom_tex_manager.ClearAsyncUploads();
     FlushAll();
     for (auto& [page, surfaces] : page_table) {
         while (!surfaces.empty()) {

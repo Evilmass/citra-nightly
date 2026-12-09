@@ -596,6 +596,8 @@ void System::Shutdown(bool is_deserializing) {
         perf_stats.reset();
         app_loader.reset();
         custom_tex_manager.reset();
+    } else if (custom_tex_manager) {
+        custom_tex_manager->ClearAsyncUploads();
     }
     telemetry_session.reset();
 #ifdef ENABLE_SCRIPTING

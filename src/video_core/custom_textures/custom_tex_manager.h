@@ -37,6 +37,9 @@ public:
     /// Processes queued texture uploads
     void TickFrame();
 
+    /// Drops any queued async upload callbacks referencing the current rasterizer cache
+    void ClearAsyncUploads();
+
     /// Searches the load directory assigned to program_id for any custom textures and loads them
     void FindCustomTextures();
 
