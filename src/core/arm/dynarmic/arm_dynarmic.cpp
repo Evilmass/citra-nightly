@@ -25,6 +25,13 @@ public:
         : parent(parent), svc_context(parent.system), memory(parent.memory) {}
     ~DynarmicUserCallbacks() = default;
 
+    std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
+        if (const auto hooked = parent.system.GetMhxxFpsFixes().ReadCode(vaddr)) {
+            return hooked;
+        }
+        return MemoryRead32(vaddr);
+    }
+
     std::uint8_t MemoryRead8(VAddr vaddr) override {
         return memory.Read8(vaddr);
     }
@@ -71,6 +78,9 @@ public:
     }
 
     void CallSVC(std::uint32_t swi) override {
+        if (parent.system.GetMhxxFpsFixes().HandleSvc(swi, parent, memory)) {
+            return;
+        }
         svc_context.CallSVC(swi);
     }
 

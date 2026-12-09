@@ -9,6 +9,19 @@
 #include <numeric>
 #include <sstream>
 #include <thread>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <timeapi.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include "common/file_util.h"
@@ -27,6 +40,60 @@ using std::chrono::microseconds;
 constexpr std::size_t IgnoreFrames = 5;
 
 namespace Core {
+
+namespace {
+#ifdef _WIN32
+struct WinTimerResolutionGuard {
+    WinTimerResolutionGuard() {
+        timeBeginPeriod(1);
+    }
+    ~WinTimerResolutionGuard() {
+        timeEndPeriod(1);
+    }
+};
+
+struct WinWaitableTimer {
+    HANDLE handle = nullptr;
+    WinWaitableTimer() {
+        handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_ALL_ACCESS);
+        if (!handle) {
+            handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }
+    }
+    ~WinWaitableTimer() {
+        if (handle) {
+            CloseHandle(handle);
+        }
+    }
+};
+
+void SleepUntilPrecise(PerfStats::Clock::time_point target) {
+    static const WinTimerResolutionGuard timer_resolution_guard{};
+    thread_local WinWaitableTimer timer{};
+
+    for (;;) {
+        const auto now = PerfStats::Clock::now();
+        if (now >= target) {
+            return;
+        }
+        const auto left_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(target - now).count();
+        if (left_ns < 200'000) {
+            YieldProcessor();
+            continue;
+        }
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>((left_ns - 100'000) / 100);
+        if (!timer.handle || !SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+            Sleep(1);
+            continue;
+        }
+        WaitForSingleObject(timer.handle, INFINITE);
+    }
+}
+#endif
+} // namespace
 
 PerfStats::PerfStats(u64 title_id) : title_id(title_id) {}
 
@@ -161,7 +228,11 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
         std::clamp(frame_limiting_delta_err, -max_lag_time_us, max_lag_time_us);
 
     if (frame_limiting_delta_err > microseconds::zero()) {
+#ifdef _WIN32
+        SleepUntilPrecise(now + frame_limiting_delta_err);
+#else
         std::this_thread::sleep_for(frame_limiting_delta_err);
+#endif
         auto now_after_sleep = Clock::now();
         frame_limiting_delta_err -= duration_cast<microseconds>(now_after_sleep - now);
         now = now_after_sleep;

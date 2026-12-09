@@ -13,6 +13,7 @@
 #include "common/common_types.h"
 #include "core/arm/arm_interface.h"
 #include "core/cheats/cheats.h"
+#include "core/hle/mhxx_fps_fixes.h"
 #include "core/hle/service/apt/applet_manager.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/movie.h"
@@ -268,6 +269,16 @@ public:
     /// Gets a const reference to the cheat engine
     [[nodiscard]] const Cheats::CheatEngine& CheatEngine() const;
 
+    /// Gets a reference to MHXX high-FPS gameplay fidelity hooks
+    [[nodiscard]] MhxxFpsFixes& GetMhxxFpsFixes() {
+        return mhxx_fps_fixes;
+    }
+
+    /// Gets a const reference to MHXX high-FPS gameplay fidelity hooks
+    [[nodiscard]] const MhxxFpsFixes& GetMhxxFpsFixes() const {
+        return mhxx_fps_fixes;
+    }
+
     /// Gets a reference to the custom texture cache system
     [[nodiscard]] VideoCore::CustomTexManager& CustomTexManager();
 
@@ -402,6 +413,9 @@ private:
 
     /// Cheats manager
     Cheats::CheatEngine cheat_engine;
+
+    /// MHXX 60fps gameplay fidelity hooks
+    MhxxFpsFixes mhxx_fps_fixes;
 
     /// Video dumper backend
     std::shared_ptr<VideoDumper::Backend> video_dumper;
