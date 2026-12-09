@@ -5,6 +5,7 @@
 #include "common/microprofile.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
 
@@ -73,9 +74,9 @@ vk::UniqueDescriptorPool DescriptorPool::CreatePool() {
 }
 
 DescriptorSetProvider::DescriptorSetProvider(
-    const Instance& instance, DescriptorPool& pool_,
+    const Instance& instance, const Scheduler& scheduler_, DescriptorPool& pool_,
     std::span<const vk::DescriptorSetLayoutBinding> bindings)
-    : pool{pool_}, device{instance.GetDevice()} {
+    : pool{pool_}, scheduler{scheduler_}, device{instance.GetDevice()} {
     std::array<vk::DescriptorUpdateTemplateEntry, MAX_DESCRIPTORS> update_entries;
 
     for (u32 i = 0; i < bindings.size(); i++) {
@@ -115,6 +116,12 @@ vk::DescriptorSet DescriptorSetProvider::Acquire(std::span<const DescriptorData>
         return it->second;
     }
     if (free_sets.empty()) {
+        while (!retired_sets.empty() && scheduler.IsFree(retired_sets.front().first)) {
+            free_sets.push_back(retired_sets.front().second);
+            retired_sets.pop_front();
+        }
+    }
+    if (free_sets.empty()) {
         free_sets = pool.Allocate(*layout, MAX_BATCH_SIZE);
     }
     it.value() = free_sets.back();
@@ -124,13 +131,14 @@ vk::DescriptorSet DescriptorSetProvider::Acquire(std::span<const DescriptorData>
 }
 
 void DescriptorSetProvider::FreeWithImage(vk::ImageView image_view) {
+    const u64 retire_tick = scheduler.CurrentTick();
     for (auto it = descriptor_set_map.begin(); it != descriptor_set_map.end();) {
         const auto& [data, set] = *it;
         const bool has_image = std::any_of(data.begin(), data.end(), [image_view](auto& info) {
             return info.image_info.imageView == image_view;
         });
         if (has_image) {
-            free_sets.push_back(set);
+            retired_sets.emplace_back(retire_tick, set);
             it = descriptor_set_map.erase(it);
         } else {
             it++;
@@ -139,7 +147,11 @@ void DescriptorSetProvider::FreeWithImage(vk::ImageView image_view) {
 }
 
 void DescriptorSetProvider::FreeAll() {
-    free_sets.reserve(free_sets.size() + descriptor_set_map.size());
+    free_sets.reserve(free_sets.size() + retired_sets.size() + descriptor_set_map.size());
+    for (const auto& [tick, set] : retired_sets) {
+        free_sets.push_back(set);
+    }
+    retired_sets.clear();
     for (const auto& [data, set] : descriptor_set_map) {
         free_sets.push_back(set);
     }

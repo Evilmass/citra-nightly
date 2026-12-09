@@ -122,10 +122,10 @@ private:
     bool Draw(bool accelerate, bool is_indexed);
 
     /// Internal implementation for AccelerateDrawBatch
-    bool AccelerateDrawBatchInternal(bool is_indexed);
+    bool AccelerateDrawBatchInternal(bool is_indexed, u64 index_offset, vk::IndexType index_type);
 
-    /// Setup index array for AccelerateDrawBatch
-    void SetupIndexArray();
+    /// Uploads index array for AccelerateDrawBatch and returns its stream buffer offset and type
+    std::pair<u64, vk::IndexType> SetupIndexArray();
 
     /// Setup vertex array for AccelerateDrawBatch
     void SetupVertexArray();

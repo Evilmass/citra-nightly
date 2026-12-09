@@ -18,9 +18,13 @@ using VideoCore::PixelFormat;
 using VideoCore::SurfaceType;
 
 RenderpassCache::RenderpassCache(const Instance& instance, Scheduler& scheduler)
-    : instance{instance}, scheduler{scheduler} {}
+    : instance{instance}, scheduler{scheduler} {
+    scheduler.SetPreSubmitCallback([this] { EndRendering(false); });
+}
 
-RenderpassCache::~RenderpassCache() = default;
+RenderpassCache::~RenderpassCache() {
+    scheduler.SetPreSubmitCallback({});
+}
 
 void RenderpassCache::BeginRendering(const Framebuffer* framebuffer,
                                      Common::Rectangle<u32> draw_rect) {
@@ -41,6 +45,12 @@ void RenderpassCache::BeginRendering(const Framebuffer* framebuffer,
         .clear = {},
         .do_clear = false,
     };
+    if (pass == new_pass) [[likely]] {
+        num_draws++;
+        return;
+    }
+
+    EndRendering();
     images = framebuffer->Images();
     aspects = framebuffer->Aspects();
     BeginRendering(new_pass);
@@ -68,6 +78,18 @@ void RenderpassCache::BeginRendering(const RenderPass& new_pass) {
 }
 
 void RenderpassCache::EndRendering() {
+    EndRendering(true);
+}
+
+void RenderpassCache::Reset() {
+    EndRendering(false);
+    pass = {};
+    images = {};
+    aspects = {};
+    num_draws = 0;
+}
+
+void RenderpassCache::EndRendering(bool allow_flush) {
     if (!pass.render_pass) {
         return;
     }
@@ -115,11 +137,16 @@ void RenderpassCache::EndRendering() {
                                num_barriers, barriers.data());
     });
 
+    if (!allow_flush) {
+        num_draws = 0;
+        return;
+    }
+
     // The Mali guide recommends flushing at the end of each major renderpass
     // Testing has shown this has a significant effect on rendering performance
     if (num_draws > MIN_DRAWS_TO_FLUSH && instance.ShouldFlush()) {
-        scheduler.Flush();
         num_draws = 0;
+        scheduler.Flush();
     }
 }
 

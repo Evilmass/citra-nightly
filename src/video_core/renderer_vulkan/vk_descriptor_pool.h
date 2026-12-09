@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <deque>
 #include <span>
+#include <utility>
 #include <vector>
 #include <tsl/robin_map.h>
 
@@ -14,6 +16,7 @@
 namespace Vulkan {
 
 class Instance;
+class Scheduler;
 
 constexpr u32 MAX_DESCRIPTORS = 7;
 
@@ -60,7 +63,8 @@ private:
  */
 class DescriptorSetProvider {
 public:
-    explicit DescriptorSetProvider(const Instance& instance, DescriptorPool& pool,
+    explicit DescriptorSetProvider(const Instance& instance, const Scheduler& scheduler,
+                                   DescriptorPool& pool,
                                    std::span<const vk::DescriptorSetLayoutBinding> bindings);
     ~DescriptorSetProvider();
 
@@ -85,10 +89,12 @@ public:
 
 private:
     DescriptorPool& pool;
+    const Scheduler& scheduler;
     vk::Device device;
     vk::UniqueDescriptorSetLayout layout;
     vk::UniqueDescriptorUpdateTemplate update_template;
     std::vector<vk::DescriptorSet> free_sets;
+    std::deque<std::pair<u64, vk::DescriptorSet>> retired_sets;
     tsl::robin_map<DescriptorSetData, vk::DescriptorSet, DataHasher> descriptor_set_map;
 };
 

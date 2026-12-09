@@ -170,6 +170,10 @@ void Scheduler::AllocateWorkerCommandBuffers() {
 }
 
 void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wait_semaphore) {
+    if (pre_submit_callback) {
+        pre_submit_callback();
+    }
+
     state = StateFlags::AllDirty;
     const u64 signal_value = master_semaphore->NextTick();
 

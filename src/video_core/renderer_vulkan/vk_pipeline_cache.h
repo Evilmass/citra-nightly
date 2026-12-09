@@ -81,6 +81,13 @@ public:
     /// Sets the dynamic offset for the uniform buffer at binding
     void SetBufferOffset(u32 binding, std::size_t offset);
 
+    /// Stores the null image/sampler handles used to clear unbound image slots safely.
+    void SetNullResources(vk::ImageView null_image_view, vk::Sampler null_sampler,
+                          vk::ImageView null_storage_view) noexcept;
+
+    /// Removes any cached descriptor sets and active bindings referencing image_view.
+    void UnbindImage(vk::ImageView image_view);
+
     /// Resets transient image bindings and frees image descriptor sets (caller must ensure GPU is
     /// idle), while preserving all compiled shaders and graphics pipelines.
     void ResetBindings(vk::ImageView null_image_view, vk::Sampler null_sampler,
@@ -120,6 +127,9 @@ private:
     std::array<vk::DescriptorSet, NUM_RASTERIZER_SETS> bound_descriptor_sets{};
     std::array<u32, NUM_DYNAMIC_OFFSETS> offsets{};
     std::bitset<NUM_RASTERIZER_SETS> set_dirty{};
+    vk::ImageView default_null_image_view{};
+    vk::Sampler default_null_sampler{};
+    vk::ImageView default_null_storage_view{};
 
     std::array<u64, MAX_SHADER_STAGES> shader_hashes;
     std::array<Shader*, MAX_SHADER_STAGES> current_shaders;

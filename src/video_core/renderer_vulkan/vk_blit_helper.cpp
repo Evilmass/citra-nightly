@@ -180,9 +180,9 @@ constexpr vk::PipelineShaderStageCreateInfo MakeStages(vk::ShaderModule compute_
 BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_, DescriptorPool& pool,
                        RenderpassCache& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      device{instance.GetDevice()}, compute_provider{instance, pool, COMPUTE_BINDINGS},
-      compute_buffer_provider{instance, pool, COMPUTE_BUFFER_BINDINGS},
-      two_textures_provider{instance, pool, TWO_TEXTURES_BINDINGS},
+      device{instance.GetDevice()}, compute_provider{instance, scheduler, pool, COMPUTE_BINDINGS},
+      compute_buffer_provider{instance, scheduler, pool, COMPUTE_BUFFER_BINDINGS},
+      two_textures_provider{instance, scheduler, pool, TWO_TEXTURES_BINDINGS},
       compute_pipeline_layout{
           device.createPipelineLayout(PipelineLayoutCreateInfo(&compute_provider.Layout(), true))},
       compute_buffer_pipeline_layout{device.createPipelineLayout(

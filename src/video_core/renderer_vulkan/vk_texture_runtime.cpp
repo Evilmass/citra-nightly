@@ -14,6 +14,7 @@
 #include "video_core/renderer_vulkan/pica_to_vk.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_renderpass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
@@ -250,9 +251,9 @@ constexpr u64 DOWNLOAD_BUFFER_SIZE = 16_MiB;
 
 TextureRuntime::TextureRuntime(const Instance& instance, Scheduler& scheduler,
                                RenderpassCache& renderpass_cache, DescriptorPool& pool,
-                               DescriptorSetProvider& texture_provider_, u32 num_swapchain_images_)
+                               PipelineCache& pipeline_cache_, u32 num_swapchain_images_)
     : instance{instance}, scheduler{scheduler}, renderpass_cache{renderpass_cache},
-      texture_provider{texture_provider_}, blit_helper{instance, scheduler, pool, renderpass_cache},
+      pipeline_cache{pipeline_cache_}, blit_helper{instance, scheduler, pool, renderpass_cache},
       upload_buffer{instance, scheduler, vk::BufferUsageFlagBits::eTransferSrc, UPLOAD_BUFFER_SIZE,
                     BufferType::Upload},
       download_buffer{instance, scheduler,
@@ -278,6 +279,7 @@ u32 TextureRuntime::RemoveThreshold() {
 }
 
 void TextureRuntime::Finish() {
+    renderpass_cache.EndRendering();
     scheduler.Finish();
 }
 
@@ -695,14 +697,14 @@ bool TextureRuntime::NeedsConversion(VideoCore::PixelFormat format) const {
 }
 
 void TextureRuntime::FreeDescriptorSetsWithImage(vk::ImageView image_view) {
-    texture_provider.FreeWithImage(image_view);
+    pipeline_cache.UnbindImage(image_view);
     blit_helper.compute_provider.FreeWithImage(image_view);
     blit_helper.compute_buffer_provider.FreeWithImage(image_view);
     blit_helper.two_textures_provider.FreeWithImage(image_view);
 }
 
 void TextureRuntime::FreeAllDescriptorSets() {
-    texture_provider.FreeAll();
+    pipeline_cache.TextureProvider().FreeAll();
     blit_helper.compute_provider.FreeAll();
     blit_helper.compute_buffer_provider.FreeAll();
     blit_helper.two_textures_provider.FreeAll();
@@ -813,7 +815,17 @@ Surface::~Surface() {
         }
     }
     if (copy_handle.image_view) {
+        runtime->FreeDescriptorSetsWithImage(*copy_handle.image_view);
         vmaDestroyImage(instance->GetAllocator(), copy_handle.image, copy_handle.alloc);
+    }
+    if (depth_view) {
+        runtime->FreeDescriptorSetsWithImage(*depth_view);
+    }
+    if (stencil_view) {
+        runtime->FreeDescriptorSetsWithImage(*stencil_view);
+    }
+    if (storage_view) {
+        runtime->FreeDescriptorSetsWithImage(*storage_view);
     }
 }
 
@@ -903,6 +915,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 }
 
 void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+    runtime->renderpass_cache.EndRendering();
+
     const u32 width = material->width;
     const u32 height = material->height;
     const auto color = material->textures[0];
@@ -917,7 +931,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
             .src_image = Image(index),
         };
 
-        const auto [data, offset, invalidate] = runtime->upload_buffer.Map(custom_size, 0);
+        const auto [data, offset, invalidate] = runtime->upload_buffer.Map(custom_size, 16);
         std::memcpy(data, texture->data.data(), custom_size);
         runtime->upload_buffer.Commit(custom_size);
 

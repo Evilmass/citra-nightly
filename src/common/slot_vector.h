@@ -81,6 +81,11 @@ public:
         ResetStorageBit(id.index);
     }
 
+    [[nodiscard]] bool is_valid(SlotId id) const noexcept {
+        return static_cast<bool>(id) && (id.index / 64 < stored_bitset.size()) &&
+               (((stored_bitset[id.index / 64] >> (id.index % 64)) & 1) != 0);
+    }
+
     std::size_t size() const noexcept {
         return values_capacity - free_list.size();
     }

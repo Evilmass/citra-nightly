@@ -13,6 +13,7 @@
 
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/slot_vector.h"
 #include "core/core.h"
 #include "core/frontend/image_interface.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
@@ -163,4 +164,35 @@ TEST_CASE("CustomTexManager[ClearAsyncUploadsDropsPendingCallbacks]", "[video_co
 
     REQUIRE(weak_sentinel.expired());
     REQUIRE_FALSE(callback_invoked);
+}
+
+TEST_CASE("SlotVector[IsValidTracksLifetime]", "[common]") {
+    Common::SlotVector<int> slots;
+
+    REQUIRE_FALSE(slots.is_valid(Common::SlotId{}));
+    REQUIRE_FALSE(slots.is_valid(Common::SlotId{0}));
+    REQUIRE_FALSE(slots.is_valid(Common::SlotId{100}));
+
+    const Common::SlotId a = slots.insert(10);
+    const Common::SlotId b = slots.insert(20);
+    REQUIRE(slots.is_valid(a));
+    REQUIRE(slots.is_valid(b));
+    REQUIRE(slots[a] == 10);
+    REQUIRE(slots[b] == 20);
+
+    const Common::SlotId swapped_old = slots.swap_and_insert(a, 100);
+    REQUIRE(slots.is_valid(a));
+    REQUIRE(slots.is_valid(swapped_old));
+    REQUIRE(slots[a] == 100);
+    REQUIRE(slots[swapped_old] == 10);
+
+    slots.erase(swapped_old);
+    REQUIRE_FALSE(slots.is_valid(swapped_old));
+    REQUIRE(slots.is_valid(a));
+    REQUIRE(slots.is_valid(b));
+
+    slots.erase(a);
+    REQUIRE_FALSE(slots.is_valid(a));
+    REQUIRE(slots.is_valid(b));
+    REQUIRE_FALSE(slots.is_valid(Common::SlotId{999}));
 }

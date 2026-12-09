@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <utility>
 #include "common/alignment.h"
@@ -45,6 +46,12 @@ public:
 
     /// Sends currently recorded work to the worker thread.
     void DispatchWork();
+
+    /// Registers a callback invoked immediately before submitting the current command buffer
+    /// (used by RenderpassCache to ensure no renderpass stays open across submissions).
+    void SetPreSubmitCallback(std::function<void()> callback) {
+        pre_submit_callback = std::move(callback);
+    }
 
     /// Records the command to the current chunk.
     template <typename T>
@@ -199,6 +206,7 @@ private:
     std::mutex queue_mutex;
     std::condition_variable_any event_cv;
     std::jthread worker_thread;
+    std::function<void()> pre_submit_callback;
     bool use_worker_thread;
 };
 

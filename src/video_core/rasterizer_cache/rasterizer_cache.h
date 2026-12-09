@@ -1069,11 +1069,24 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
 
     surface.flags |= SurfaceFlagBits::Custom;
 
-    const auto upload = [this, level, surface_id, material]() -> bool {
-        ASSERT_MSG(True(slot_surfaces[surface_id].flags & SurfaceFlagBits::Custom),
-                   "Surface is not suitable for custom upload, aborting!");
-        if (!slot_surfaces[surface_id].IsCustom()) {
-            const SurfaceBase old_surface{slot_surfaces[surface_id]};
+    const PAddr expected_addr = surface.addr;
+    const u32 expected_size = surface.size;
+    const PixelFormat expected_format = surface.pixel_format;
+
+    const auto upload = [this, level, surface_id, material, expected_addr, expected_size,
+                         expected_format]() -> bool {
+        if (!slot_surfaces.is_valid(surface_id)) {
+            return false;
+        }
+        const Surface& current_surface = slot_surfaces[surface_id];
+        if (False(current_surface.flags & SurfaceFlagBits::Registered) ||
+            False(current_surface.flags & SurfaceFlagBits::Custom) ||
+            current_surface.addr != expected_addr || current_surface.size != expected_size ||
+            current_surface.pixel_format != expected_format) {
+            return false;
+        }
+        if (!current_surface.IsCustom()) {
+            const SurfaceBase old_surface{current_surface};
             const SurfaceId old_id =
                 slot_surfaces.swap_and_insert(surface_id, runtime, old_surface, material);
             slot_surfaces[old_id].flags &= ~SurfaceFlagBits::Registered;

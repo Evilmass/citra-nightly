@@ -22,9 +22,9 @@ struct Material;
 namespace Vulkan {
 
 class Instance;
+class PipelineCache;
 class RenderpassCache;
 class DescriptorPool;
-class DescriptorSetProvider;
 class Surface;
 
 struct Handle {
@@ -43,7 +43,7 @@ class TextureRuntime {
 public:
     explicit TextureRuntime(const Instance& instance, Scheduler& scheduler,
                             RenderpassCache& renderpass_cache, DescriptorPool& pool,
-                            DescriptorSetProvider& texture_provider, u32 num_swapchain_images);
+                            PipelineCache& pipeline_cache, u32 num_swapchain_images);
     ~TextureRuntime();
 
     const Instance& GetInstance() const {
@@ -100,7 +100,7 @@ private:
     const Instance& instance;
     Scheduler& scheduler;
     RenderpassCache& renderpass_cache;
-    DescriptorSetProvider& texture_provider;
+    PipelineCache& pipeline_cache;
     BlitHelper blit_helper;
     StreamBuffer upload_buffer;
     StreamBuffer download_buffer;

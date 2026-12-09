@@ -51,11 +51,17 @@ public:
     /// Exits from any currently active renderpass instance
     void EndRendering();
 
+    /// Resets cached renderpass and attachment state (caller must ensure GPU is idle)
+    void Reset();
+
     /// Returns the renderpass associated with the color-depth format pair
     vk::RenderPass GetRenderpass(VideoCore::PixelFormat color, VideoCore::PixelFormat depth,
                                  bool is_clear);
 
 private:
+    /// Exits from any currently active renderpass instance, optionally flushing the scheduler
+    void EndRendering(bool allow_flush);
+
     /// Creates a renderpass configured appropriately and stores it in cached_renderpasses
     vk::UniqueRenderPass CreateRenderPass(vk::Format color, vk::Format depth,
                                           vk::AttachmentLoadOp load_op) const;

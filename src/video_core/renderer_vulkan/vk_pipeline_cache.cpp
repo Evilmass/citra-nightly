@@ -84,9 +84,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_}, pool{pool_},
       num_worker_threads{std::max(std::thread::hardware_concurrency(), 2U)},
       workers{num_worker_threads, "Pipeline workers"},
-      descriptor_set_providers{DescriptorSetProvider{instance, pool, BUFFER_BINDINGS},
-                               DescriptorSetProvider{instance, pool, TEXTURE_BINDINGS},
-                               DescriptorSetProvider{instance, pool, SHADOW_BINDINGS}},
+      descriptor_set_providers{DescriptorSetProvider{instance, scheduler, pool, BUFFER_BINDINGS},
+                               DescriptorSetProvider{instance, scheduler, pool, TEXTURE_BINDINGS},
+                               DescriptorSetProvider{instance, scheduler, pool, SHADOW_BINDINGS}},
       trivial_vertex_shader{
           instance, vk::ShaderStageFlagBits::eVertex,
           GLSL::GenerateTrivialVertexShader(instance.IsShaderClipDistanceSupported(), true)} {
@@ -550,8 +550,48 @@ void PipelineCache::SetBufferOffset(u32 binding, std::size_t offset) {
     }
 }
 
+void PipelineCache::SetNullResources(vk::ImageView null_image_view, vk::Sampler null_sampler,
+                                     vk::ImageView null_storage_view) noexcept {
+    default_null_image_view = null_image_view;
+    default_null_sampler = null_sampler;
+    default_null_storage_view = null_storage_view;
+}
+
+void PipelineCache::UnbindImage(vk::ImageView image_view) {
+    descriptor_set_providers[1].FreeWithImage(image_view);
+    descriptor_set_providers[2].FreeWithImage(image_view);
+
+    if (default_null_image_view && default_null_sampler) {
+        for (u32 i = 0; i < 3; i++) {
+            auto& info = update_data[1][i].image_info;
+            if (info.imageView == image_view) {
+                info = vk::DescriptorImageInfo{
+                    .sampler = default_null_sampler,
+                    .imageView = default_null_image_view,
+                    .imageLayout = vk::ImageLayout::eGeneral,
+                };
+                set_dirty[1] = true;
+            }
+        }
+    }
+
+    if (default_null_storage_view) {
+        for (u32 i = 0; i < 7; i++) {
+            auto& info = update_data[2][i].image_info;
+            if (info.imageView == image_view) {
+                info = vk::DescriptorImageInfo{
+                    .imageView = default_null_storage_view,
+                    .imageLayout = vk::ImageLayout::eGeneral,
+                };
+                set_dirty[2] = true;
+            }
+        }
+    }
+}
+
 void PipelineCache::ResetBindings(vk::ImageView null_image_view, vk::Sampler null_sampler,
                                   vk::ImageView null_storage_view) {
+    SetNullResources(null_image_view, null_sampler, null_storage_view);
     descriptor_set_providers[1].FreeAll();
     descriptor_set_providers[2].FreeAll();
 

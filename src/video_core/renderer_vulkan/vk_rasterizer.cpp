@@ -63,8 +63,7 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
     : RasterizerAccelerated{memory, pica}, instance{instance}, scheduler{scheduler},
       renderpass_cache{renderpass_cache}, pipeline_cache{instance, scheduler, renderpass_cache,
                                                          pool},
-      runtime{instance,   scheduler, renderpass_cache, pool, pipeline_cache.TextureProvider(),
-              image_count},
+      runtime{instance, scheduler, renderpass_cache, pool, pipeline_cache, image_count},
       res_cache{memory, custom_tex_manager, runtime, regs, renderer},
       stream_buffer{instance, scheduler, BUFFER_USAGE, STREAM_BUFFER_SIZE},
       uniform_buffer{instance, scheduler, vk::BufferUsageFlagBits::eUniformBuffer,
@@ -118,6 +117,8 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
 
     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
     Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+    pipeline_cache.SetNullResources(null_surface.ImageView(), null_sampler.Handle(),
+                                    null_surface.StorageView());
     for (u32 i = 0; i < 3; i++) {
         pipeline_cache.BindTexture(i, null_surface.ImageView(), null_sampler.Handle());
     }
@@ -377,11 +378,8 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
     return Draw(true, is_indexed);
 }
 
-bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
-    if (is_indexed) {
-        SetupIndexArray();
-    }
-
+bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed, u64 index_offset,
+                                                   vk::IndexType index_type) {
     const bool wait_built = !async_shaders || regs.pipeline.num_vertices <= 6;
     if (!pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
         return true;
@@ -395,12 +393,13 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
         .is_indexed = is_indexed,
     };
 
-    scheduler.Record([this, params](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([this, params, index_offset, index_type](vk::CommandBuffer cmdbuf) {
         std::array<vk::DeviceSize, 16> offsets;
         std::transform(params.bindings.begin(), params.bindings.end(), offsets.begin(),
                        [](u32 offset) { return static_cast<vk::DeviceSize>(offset); });
         cmdbuf.bindVertexBuffers(0, params.binding_count, vertex_buffers.data(), offsets.data());
         if (params.is_indexed) {
+            cmdbuf.bindIndexBuffer(stream_buffer.Handle(), index_offset, index_type);
             cmdbuf.drawIndexed(params.vertex_count, 1, 0, params.vertex_offset, 0);
         } else {
             cmdbuf.draw(params.vertex_count, 1, 0, 0);
@@ -410,7 +409,7 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
     return true;
 }
 
-void RasterizerVulkan::SetupIndexArray() {
+std::pair<u64, vk::IndexType> RasterizerVulkan::SetupIndexArray() {
     const bool index_u8 = regs.pipeline.index_array.format == 0;
     const bool native_u8 = index_u8 && instance.IsIndexTypeUint8Supported();
     const u32 index_buffer_size = regs.pipeline.num_vertices * (native_u8 ? 1 : 2);
@@ -432,11 +431,7 @@ void RasterizerVulkan::SetupIndexArray() {
     }
 
     stream_buffer.Commit(index_buffer_size);
-
-    scheduler.Record(
-        [this, index_offset = index_offset, index_type = index_type](vk::CommandBuffer cmdbuf) {
-            cmdbuf.bindIndexBuffer(stream_buffer.Handle(), index_offset, index_type);
-        });
+    return {index_offset, index_type};
 }
 
 void RasterizerVulkan::DrawTriangles() {
@@ -512,6 +507,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     SyncAndUploadLUTsLF();
     UploadUniforms(accelerate);
 
+    // Upload stream-buffer index/vertex data BEFORE beginning the renderpass so any wrap-around
+    // wait/flush inside StreamBuffer::Map cannot close the draw's active renderpass.
+    u64 index_offset = 0;
+    vk::IndexType index_type = vk::IndexType::eUint16;
+    u64 software_vertex_offset = 0;
+    u32 software_vertex_count = 0;
+    if (accelerate) {
+        if (is_indexed) {
+            std::tie(index_offset, index_type) = SetupIndexArray();
+        }
+    } else {
+        const u64 vertex_size = vertex_batch.size() * sizeof(HardwareVertex);
+        software_vertex_count = static_cast<u32>(vertex_batch.size());
+        const auto [buffer, offset, _] = stream_buffer.Map(vertex_size, sizeof(HardwareVertex));
+        std::memcpy(buffer, vertex_batch.data(), vertex_size);
+        stream_buffer.Commit(vertex_size);
+        software_vertex_offset = offset;
+    }
+
     // Begin rendering
     const auto draw_rect = fb_helper.DrawRect();
     renderpass_cache.BeginRendering(framebuffer, draw_rect);
@@ -529,18 +543,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // Draw the vertex batch
     bool succeeded = true;
     if (accelerate) {
-        succeeded = AccelerateDrawBatchInternal(is_indexed);
+        succeeded = AccelerateDrawBatchInternal(is_indexed, index_offset, index_type);
     } else {
         pipeline_cache.BindPipeline(pipeline_info, true);
 
-        const u64 vertex_size = vertex_batch.size() * sizeof(HardwareVertex);
-        const u32 vertex_count = static_cast<u32>(vertex_batch.size());
-        const auto [buffer, offset, _] = stream_buffer.Map(vertex_size, sizeof(HardwareVertex));
-
-        std::memcpy(buffer, vertex_batch.data(), vertex_size);
-        stream_buffer.Commit(vertex_size);
-
-        scheduler.Record([this, offset = offset, vertex_count](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([this, offset = software_vertex_offset,
+                          vertex_count = software_vertex_count](vk::CommandBuffer cmdbuf) {
             cmdbuf.bindVertexBuffers(0, stream_buffer.Handle(), offset);
             cmdbuf.draw(vertex_count, 1, 0, 0);
         });
@@ -570,12 +578,18 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         if (texture_index == 0) {
             switch (texture.config.type.Value()) {
             case TextureType::Shadow2D: {
+                const Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+                const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+                pipeline_cache.BindTexture(0, null_surface.ImageView(), null_sampler.Handle());
                 Surface& surface = res_cache.GetTextureSurface(texture);
                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowMap;
                 pipeline_cache.BindStorageImage(0, surface.StorageView());
                 continue;
             }
             case TextureType::ShadowCube: {
+                const Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+                const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+                pipeline_cache.BindTexture(0, null_surface.ImageView(), null_sampler.Handle());
                 BindShadowCube(texture);
                 continue;
             }
@@ -739,8 +753,14 @@ void RasterizerVulkan::ClearAll(bool flush) {
     renderpass_cache.EndRendering();
     if (flush) {
         res_cache.FlushAll();
+        renderpass_cache.EndRendering();
     }
     scheduler.Finish();
+    scheduler.WaitWorker();
+    {
+        std::scoped_lock lock{scheduler.submit_mutex};
+        instance.GetDevice().waitIdle();
+    }
 
     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
     Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
@@ -749,6 +769,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
     runtime.FreeAllDescriptorSets();
 
     res_cache.ClearAll(false);
+    renderpass_cache.Reset();
     vertex_batch.clear();
 }
 

@@ -68,7 +68,7 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
                  pool,
                  renderpass_cache,
                  main_window.ImageCount()},
-      present_set_provider{instance, pool, PRESENT_BINDINGS} {
+      present_set_provider{instance, scheduler, pool, PRESENT_BINDINGS} {
     CompileShaders();
     BuildLayouts();
     BuildPipelines();
@@ -79,6 +79,7 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
 
 RendererVulkan::~RendererVulkan() {
     vk::Device device = instance.GetDevice();
+    renderpass_cache.EndRendering();
     scheduler.Finish();
     device.waitIdle();
 
@@ -103,16 +104,29 @@ void RendererVulkan::Sync() {
 }
 
 void RendererVulkan::PrepareForSavestate(bool flush) {
+    renderpass_cache.EndRendering();
+    if (flush) {
+        rasterizer.FlushAll();
+        renderpass_cache.EndRendering();
+    }
     scheduler.Finish();
+    scheduler.WaitWorker();
     main_window.WaitPresent();
     if (second_window) {
         second_window->WaitPresent();
     }
-    rasterizer.ClearAll(flush);
+    {
+        std::scoped_lock lock{scheduler.submit_mutex};
+        instance.GetDevice().waitIdle();
+    }
+
     for (auto& info : screen_infos) {
         info.image_view = info.texture.image_view;
     }
     present_set_provider.FreeAll();
+
+    rasterizer.ClearAll(false);
+    renderpass_cache.Reset();
 }
 
 void RendererVulkan::PrepareRendertarget() {
@@ -193,6 +207,7 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
     Frame* frame = window.GetRenderFrame();
 
     if (layout.width != frame->width || layout.height != frame->height) {
+        renderpass_cache.EndRendering();
         window.WaitPresent();
         scheduler.Finish();
         window.RecreateFrame(frame, layout.width, layout.height);
